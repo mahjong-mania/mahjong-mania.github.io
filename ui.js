@@ -37,7 +37,7 @@ function update(msg,p){
  const snapshot=msg.hule?.chipBalances||msg.qipai?.chipBalances;
  if(snapshot){liveChips=snapshot.slice();renderLiveChips();}
  render(p);
- if(msg.hule){const h=msg.hule;log(`${names[p.model.player_id[h.l]]} ${h.baojia===null?'ツモ':'ロン'} ${h.defen}点 / ${(h.hupai||[]).map(y=>y.name).join('・')} / ${receipt(h)}${h.tobi?.length?' / トビ賞+'+(h.tobi.length*10)+'枚':''}${h.pocchiAs?' / ポッチ→'+label(h.pocchiAs):''}`);}
+ if(msg.hule){const h=msg.hule;log(`${names[p.model.player_id[h.l]]} ${h.baojia===null?'ツモ':'ロン'} ${h.defen}点 / ${(h.hupai||[]).map(y=>y.name).join('・')} / ${receipt(h)}${h.tobi?.length?' / トビ賞+'+(h.tobi.length*(h.tobiChips??10))+'枚':''}${h.pocchiAs?' / ポッチ→'+label(h.pocchiAs):''}`);}
  if(msg.dapai?.p.endsWith('*'))MahjongFeel.reach();
  if(msg.dapai?.p.endsWith('*'))log(names[p.model.player_id[msg.dapai.l]]+' リーチ！');
  if(msg.pingju)log('流局：'+msg.pingju.name);
@@ -55,12 +55,12 @@ function showWin(h,done,p,accepted=false){
  for(const meld of hand._fulou){const group=document.createElement('span');group.className='win-meld';for(const t of J.rawTiles(meld))group.append(tile(t));$('win-melds').append(group);}
  $('win-yaku').textContent=(h.hupai||[]).map(y=>y.name+(typeof y.fanshu==='number'?' '+y.fanshu+'翻':'')).join(' / ');
  const gems=J.owned(p._rule,h.shoupai);$('win-jewels').textContent='使用した宝石：'+(gems.map(g=>g.name).join('・')||'なし');
- $('win-receipt').textContent=receipt(h)+(h.tobi?.length?' / トビ賞+'+(h.tobi.length*10)+'枚':'')+(h.pocchiAs?' / ポッチは'+label(h.pocchiAs)+'として和了':'');
+ $('win-receipt').textContent=receipt(h)+(h.tobi?.length?' / トビ賞+'+(h.tobi.length*(h.tobiChips??10))+'枚':'')+(h.pocchiAs?' / ポッチは'+label(h.pocchiAs)+'として和了':'');
  $('win-breakdown').replaceChildren();for(const [title,tiles]of [['ドラ表示牌',h.indicators||[]],['裏ドラ表示牌',h.fubaopai||[]]]){if(!tiles.length)continue;const row=document.createElement('div');row.className='win-tiles';const text=document.createElement('strong');text.textContent=title;row.append(text,...tiles.map(tile));$('win-breakdown').append(row);}const detail=h.chipBreakdown;
  if(detail){for(const line of detail.lines){const row=document.createElement('div');row.className='chip-detail-row';const text=document.createElement('span');text.textContent=line.label+(line.reason?'（'+line.reason+'）':'');const amount=document.createElement('b');amount.textContent=signed(line.amount)+'枚';row.append(text,amount);$('win-breakdown').append(row);}
  const formula=document.createElement('p');formula.textContent='基本祝儀 '+signed(detail.subtotal)+'枚'+(detail.multiplier>1?' × '+detail.multiplier+'（'+detail.multipliers.join('・')+'）':'')+' ＝ 1人あたり '+signed(detail.perPayer)+'枚';$('win-breakdown').append(formula);
  }else $('win-breakdown').textContent='この和了の内訳データはありません';
- if(h.tobi?.length){const note=document.createElement('p');note.textContent='別途トビ賞：'+h.tobi.map(id=>names[id]+'から10枚').join('、')+'（倍化対象外）';$('win-breakdown').append(note);}
+ if(h.tobi?.length){const note=document.createElement('p');note.textContent='別途トビ賞：'+h.tobi.map(id=>names[id]+'から'+(h.tobiChips??10)+'枚').join('、')+'（倍化対象外）';$('win-breakdown').append(note);}
  $('win-payments').replaceChildren();for(let id=0;id<4;id++){const row=document.createElement('tr');const seat=p.model.player_id.indexOf(id);for(const text of [names[id],signed(h.fenpei?.[seat]||0)+'点',signed(h.chipDelta?.[id]||0)+'枚']){const cell=document.createElement('td');cell.textContent=text;row.append(cell);}$('win-payments').append(row);}
  const previousShare=$('win-confirm').querySelector('.social-result-share');if(previousShare)previousShare.remove();if(p.model.player_id[h.l]===0)HousekiShare.mount($('win-breakdown'),()=>HousekiShare.mahjong({mode:'four',method:h.baojia===null?'ツモ':'ロン',points:h.defen,chips:h.jewelTotal??(h.jewelChips!=null?h.jewelChips*(h.baojia==null?3:1):null),hand:h.shoupai,yaku:h.hupai,notation:Object.fromEntries(J.rawTiles(h.shoupai).map(t=>[t,{name:label(t)}]))}));
  $('win-confirm').showModal();
