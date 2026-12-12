@@ -5007,6 +5007,7 @@ module.exports=E=>{
 "online/rooms.js":function(module,exports,require){
 'use strict';
 const crypto=require("online/crypto.js"),E=require("offline/engine.js");
+const RoomChips=require("offline/room-chips.js");
 const copy=x=>JSON.parse(JSON.stringify(x));
 class Rooms {
  constructor({maxRooms=8,turnMs=20000,callMs=10000,confirmMs=15000,speed=0,idleMs=2*3600000}={}){Object.assign(this,{maxRooms,turnMs,callMs,confirmMs,speed,idleMs});this.rooms=new Map();}
@@ -5016,7 +5017,7 @@ class Rooms {
  join(code,name,kind,invite){const r=this.room(code);require("online/invitations.js").validate(r,invite);if(r.phase!=='lobby')throw Error('対局開始後は新規参加できません');if(r.members.length>=4)throw Error('満席です');name=String(name||'').trim();if(!name||name.length>16)throw Error('名前は1〜16文字にしてください');const m={id:r.members.length,name,token:crypto.randomBytes(32).toString('hex'),events:[],waiters:new Set(),pending:null,ready:false,lastSeen:Date.now(),joined:Date.now(),seen:new Map()};r.members.push(m);r.touched=Date.now();this.lobby(r);return {room:r.code,token:m.token,self:m.id};}
  auth(code,token){const r=this.room(code),m=r.members.find(m=>m.token===token);if(!m)throw Error('参加情報が無効です');m.lastSeen=Date.now();r.touched=Date.now();return {r,m};}
  emit(m,type,data){if(m.events.length>=20000)throw Error('対局ログ上限です');m.events.push({seq:m.events.length+1,type,data:copy(data)});for(const wake of m.waiters)wake();m.waiters.clear();}
- lobby(r){const data={room:r.code,host:r.host,phase:r.phase,selection:r.selection,customFour:r.customFour||null,nekkyou:r.nekkyou,fourRiichiAbort:r.fourRiichiAbort===true,fourWindsAbort:r.fourWindsAbort!==false,cpuLevel:r.cpuLevel,members:r.members.map(m=>({id:m.id,name:m.name,ready:m.ready,connected:Date.now()-m.lastSeen<45000})),cpu:4-r.members.length};for(const m of r.members)this.emit(m,'lobby',data);}
+ lobby(r){const data={roomChips:RoomChips.view(r,4),room:r.code,host:r.host,phase:r.phase,selection:r.selection,customFour:r.customFour||null,nekkyou:r.nekkyou,fourRiichiAbort:r.fourRiichiAbort===true,fourWindsAbort:r.fourWindsAbort!==false,cpuLevel:r.cpuLevel,members:r.members.map(m=>({id:m.id,name:m.name,ready:m.ready,connected:Date.now()-m.lastSeen<45000})),cpu:4-r.members.length};for(const m of r.members)this.emit(m,'lobby',data);}
  request(r,m,type,data,callback,ms,fallback){const id=crypto.randomUUID(),deadline=Date.now()+ms;const finish=reply=>{if(m.pending?.id!==id)return;clearTimeout(m.pending.timer);m.pending=null;this.emit(m,'resolved',{id});callback(reply);};m.pending={id,type,data,deadline,finish,timer:setTimeout(()=>finish(fallback()),ms)};m.pending.timer.unref?.();this.emit(m,'prompt',{id,type,data,deadline});}
  command(r,m,command){
   const {type}=command;
@@ -5045,7 +5046,7 @@ class Rooms {
    }else player=new E.Player((options,reply,msg,p)=>reply(E.cpu(p,options)));
    player.controller=m?'human':'cpu';players.push(player);
   }
-  r.game=new E.Game(players,paipu=>{r.phase='finished';r.results=E.settle(paipu);const replay=r.game.exportReplay(r.matchId);for(const m of r.members)this.emit(m,'result',{matchId:r.matchId,rows:r.results,cold:!!paipu.cold,replay});this.lobby(r);},{cpuLevel:r.cpuLevel||'standard',gemSelection:r.selection,customFour:r.customFour||null,nekkyou:r.nekkyou,'四家立直流局あり':r.fourRiichiAbort===true,'四風連打流局あり':r.fourWindsAbort!==false});r.game._model.player=[0,1,2,3].map(id=>r.members[id]?.name||'CPU '+(id+1));r.game.speed=this.speed;r.game.kaiju();
+  r.game=new E.Game(players,paipu=>{r.phase='finished';r.results=E.settle(paipu);RoomChips.settle(r,r.matchId,r.results);const replay=r.game.exportReplay(r.matchId);for(const m of r.members)this.emit(m,'result',{matchId:r.matchId,rows:r.results,roomChips:RoomChips.view(r,4),cold:!!paipu.cold,replay});this.lobby(r);},{cpuLevel:r.cpuLevel||'standard',gemSelection:r.selection,customFour:r.customFour||null,nekkyou:r.nekkyou,'四家立直流局あり':r.fourRiichiAbort===true,'四風連打流局あり':r.fourWindsAbort!==false});r.game._model.player=[0,1,2,3].map(id=>r.members[id]?.name||'CPU '+(id+1));r.game.speed=this.speed;r.game.kaiju();
  }
  events(r,m,after){if(!Number.isSafeInteger(after)||after<0||after>m.events.length)throw Error('受信位置が不正です');return {head:m.events.length,events:m.events.slice(after,after+200),pending:m.pending?{id:m.pending.id,type:m.pending.type,data:m.pending.data,deadline:m.pending.deadline}:null};}
  expire(){for(const [code,r]of this.rooms)if(Date.now()-r.touched>this.idleMs){r.game?.stop();for(const m of r.members){clearTimeout(m.pending?.timer);for(const wake of m.waiters)wake();}this.rooms.delete(code);}}
@@ -5058,6 +5059,21 @@ module.exports={Rooms};
 'use strict';
 // Web Crypto is available in modern Node and in HTTPS browser contexts.
 module.exports={randomUUID:()=>globalThis.crypto.randomUUID(),randomBytes:n=>{const bytes=globalThis.crypto.getRandomValues(new Uint8Array(n));return {toString:format=>{if(format!=='hex')throw Error('Unsupported encoding');return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');}};}};
+
+},
+"offline/room-chips.js":function(module,exports,require){
+'use strict';
+// Room lifetime, fixed-seat chip totals. Only completed matches are counted.
+function settle(room,matchId,rows){
+ if(!matchId||!Array.isArray(rows)||!rows.length)throw Error('累積する対局結果が不正です');
+ if(room.chipMatchIds?.has(matchId))return false;
+ const ids=new Set(),delta=rows.map(row=>{const n=(row.rankChips??0)+(row.bonusChips??0);if(!Number.isSafeInteger(row.id)||row.id<0||row.id>19||ids.has(row.id)||(!Number.isFinite(n)||Math.abs(n)>Number.MAX_SAFE_INTEGER))throw Error('累積するチップ枚数が不正です');ids.add(row.id);return [row.id,n];});
+ if(Math.abs(delta.reduce((n,[,v])=>n+v,0)) > 1e-6)throw Error('チップ収支の合計が0ではありません');
+ const totals=(room.chipTotals||[]).slice();for(const [id,n]of delta){totals[id]=(totals[id]||0)+n;if((!Number.isFinite(totals[id])||Math.abs(totals[id])>Number.MAX_SAFE_INTEGER))throw Error('累積チップ枚数が上限を超えました');}
+ room.chipTotals=totals;room.chipMatchIds??=new Set();room.chipMatchIds.add(matchId);return true;
+}
+function view(room,count){return {completedMatches:room.chipMatchIds?.size||0,totals:Array.from({length:count},(_,i)=>room.chipTotals?.[i]||0)};}
+module.exports={settle,view};
 
 },
 "online/invitations.js":function(module,exports,require){
@@ -5079,6 +5095,7 @@ module.exports={issue,validate};
 "online/table-rooms.js":function(module,exports,require){
 'use strict';
 const crypto=require("online/crypto.js"),E=require("offline/engine.js"),C=require("public/offline/chinchiro-core.js");
+const RoomChips=require("offline/room-chips.js");
 const copy=x=>JSON.parse(JSON.stringify(x));
 const draw=()=>{let b;do{b=parseInt(crypto.randomBytes(1).toString('hex'),16);}while(b>=252);return b%6+1;};
 class TableRooms{
@@ -5101,10 +5118,11 @@ class TableRooms{
    }else{if(c.type==='bet'&&g.state.active===m.id){g.setBet(c.amount,m.id);}else if(c.type==='roll'&&g.state.active===m.id&&['roll','last'].includes(g.state.phase)){if(c.bet!==undefined)g.setBet(c.bet,m.id);const values=Array.from({length:g.nextCount},draw);r.lastRoll={id:crypto.randomUUID(),player:m.id,values,held:g.state.partial.slice(),phase:g.state.phase,gesture:{dx:Math.max(-1,Math.min(1,Number(c.gesture?.dx)||0)),strength:Math.max(0,Math.min(1,Number(c.gesture?.strength)||.5))}};g.roll(values);}
     else if(c.type==='next'&&(g.state.phase==='roundEnd'?host:g.state.phase==='result'&&g.state.active===m.id))g.next();else throw Error('現在は操作できません');}
   }
-  if(r.game&&(r.kind==='sanma'?r.game.phase==='finished':r.game.state.phase==='finished'))r.phase='finished';m.seen.add(c.id);if(m.seen.size>128)m.seen.delete(m.seen.values().next().value);this.touch(r);this.schedule(r);
+  if(r.game&&(r.kind==='sanma'?r.game.phase==='finished':r.game.state.phase==='finished')){r.phase='finished';this.settleChips(r);}m.seen.add(c.id);if(m.seen.size>128)m.seen.delete(m.seen.values().next().value);this.touch(r);this.schedule(r);
  }
- schedule(r){clearTimeout(r.timer);if(r.kind!=='sanma'||r.phase!=='playing'||r.game.phase==='roundEnd')return;const g=r.game,m=r.members[g.actor];r.timer=setTimeout(()=>{if(r.phase!=='playing')return;try{const choices=g.actions(),reply=m?(choices.find(a=>a.reply.win)?.reply||choices.find(a=>a.reply.pass)?.reply||E.Sanma.cpu(g)):E.Sanma.cpu(g);if(!reply)return;g.act(reply);if(g.phase==='finished')r.phase='finished';this.touch(r);this.schedule(r);}catch(e){r.error='進行を停止しました：'+e.message;this.touch(r);}},m?this.turnMs:this.cpuMs);r.timer.unref?.();}
- view(r,m){const base={room:r.code,kind:r.kind,host:r.host,self:m.id,phase:r.phase,revision:r.revision,matchId:r.matchId,settings:r.settings,members:r.members.map(x=>({id:x.id,name:x.name,ready:x.ready})),error:r.error||null,acks:[...r.acks]};if(!r.game)return base;if(r.kind==='chinchiro')return {...base,state:r.game.snapshot(),lastRoll:r.lastRoll};const g=r.game;return {...base,state:{names:g.names,phase:g.phase,actor:g.actor,dealer:g.dealer,round:g.round,honba:g.honba,sticks:g.sticks,remaining:g.wall.length,points:g.points,chips:g.chips,shuba:g.shuba.slice(),shubaUsed:g.shubaUsed.slice(),indicators:g.indicators,danDeposits:g.danDeposits,danSpecial:g.danSpecial,publicWaits:g.publicWaits,danChoice:g.phase==='danChoice'?g.danChoiceQueue[0]:null,dealerMayPass:g.danMode()&&g.repeat&&!g.finished,north:g.north,extractedTiles:g.extractedTiles,flowers:g.flowers,rivers:g.rivers,hands:g.hands.map((h,id)=>({text:id===m.id||g.openRiichi[id]?h.toString():null,count:E.J.rawTiles(h.toString().split(',')[0]).length,melds:h._fulou,riichi:!!h.lizhi,open:!!g.openRiichi[id]})),options:g.actor===m.id&&!['roundEnd','finished'].includes(g.phase)?g.actions():[],roundResult:g.phase==='roundEnd'||g.phase==='finished'?g.summary:null,results:g.results||null,log:g.log.slice(0,30)}};}
+ schedule(r){clearTimeout(r.timer);if(r.kind!=='sanma'||r.phase!=='playing'||r.game.phase==='roundEnd')return;const g=r.game,m=r.members[g.actor];r.timer=setTimeout(()=>{if(r.phase!=='playing')return;try{const choices=g.actions(),reply=m?(choices.find(a=>a.reply.win)?.reply||choices.find(a=>a.reply.pass)?.reply||E.Sanma.cpu(g)):E.Sanma.cpu(g);if(!reply)return;g.act(reply);if(g.phase==='finished'){r.phase='finished';this.settleChips(r);}this.touch(r);this.schedule(r);}catch(e){r.error='進行を停止しました：'+e.message;this.touch(r);}},m?this.turnMs:this.cpuMs);r.timer.unref?.();}
+ settleChips(r){const rows=r.kind==='sanma'?r.game.results:r.game.state.scores.map((n,id)=>({id,rankChips:0,bonusChips:n-r.game.settings.initial}));RoomChips.settle(r,r.matchId,rows);}
+ view(r,m){const base={roomChips:RoomChips.view(r,r.kind==='sanma'?3:r.members.length),room:r.code,kind:r.kind,host:r.host,self:m.id,phase:r.phase,revision:r.revision,matchId:r.matchId,settings:r.settings,members:r.members.map(x=>({id:x.id,name:x.name,ready:x.ready})),error:r.error||null,acks:[...r.acks]};if(!r.game)return base;if(r.kind==='chinchiro')return {...base,state:r.game.snapshot(),lastRoll:r.lastRoll};const g=r.game;return {...base,state:{names:g.names,phase:g.phase,actor:g.actor,dealer:g.dealer,round:g.round,honba:g.honba,sticks:g.sticks,remaining:g.wall.length,points:g.points,chips:g.chips,shuba:g.shuba.slice(),shubaUsed:g.shubaUsed.slice(),indicators:g.indicators,danDeposits:g.danDeposits,danSpecial:g.danSpecial,publicWaits:g.publicWaits,danChoice:g.phase==='danChoice'?g.danChoiceQueue[0]:null,dealerMayPass:g.danMode()&&g.repeat&&!g.finished,north:g.north,extractedTiles:g.extractedTiles,flowers:g.flowers,rivers:g.rivers,hands:g.hands.map((h,id)=>({text:id===m.id||g.openRiichi[id]?h.toString():null,count:E.J.rawTiles(h.toString().split(',')[0]).length,melds:h._fulou,riichi:!!h.lizhi,open:!!g.openRiichi[id]})),options:g.actor===m.id&&!['roundEnd','finished'].includes(g.phase)?g.actions():[],roundResult:g.phase==='roundEnd'||g.phase==='finished'?g.summary:null,results:g.results||null,log:g.log.slice(0,30)}};}
  events(r,m,after){if(!Number.isSafeInteger(after)||after<0||after>r.revision)throw Error('受信位置が不正です');return {head:r.revision,events:after<r.revision?[{seq:r.revision,type:'snapshot',data:copy(this.view(r,m))}]:[],pending:null};}
  expire(){for(const [id,r]of this.rooms)if(Date.now()-r.touched>this.idleMs){clearTimeout(r.timer);for(const m of r.members)for(const f of m.waiters)f();this.rooms.delete(id);}}
  close(){for(const r of this.rooms.values()){clearTimeout(r.timer);for(const m of r.members)for(const f of m.waiters)f();}this.rooms.clear();}
