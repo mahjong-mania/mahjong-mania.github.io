@@ -5,7 +5,7 @@ const CpuProfiles=require("offline/cpu-profiles.js");
 const ReactionGate=require("offline/reaction-gate.js");
 const M = require("vendor/majiang-core/lib/index.js");
 const J=require("offline/jewels.js");
-const CustomFour=require("offline/custom-four.js");
+const CustomFour=require("offline/custom-four.js"),Special=require("offline/special-rules.js");
 const ResultRules=require("offline/result-rules.js");
 const TileChips=require("offline/tile-chips.js");
 const Replay=require("offline/replay.js")({M,J});
@@ -13,7 +13,7 @@ const Physical=require("offline/physical.js")(M);
 const PAYOUT = [50,25,-25,-50];
 const UNLOCK_YAKU = ['平和','断幺九','一盃口','三色同順','一気通貫','混全帯幺九','七対子','対々和','三暗刻','三色同刻','混老頭','小三元','混一色','純全帯幺九','二盃口','清一色'];
 function rule(extra={}) {
- if(extra.customFour){if(extra.nekkyou)throw Error('カスタムルールとハードモードは同時に使用できません');const c=CustomFour.validate(extra.customFour);return {...rule({...extra,customFour:null,gemSelection:[]}),customFour:c,customRuleName:c.name,nekkyou:false,jewelBonus:false,fullJewel:false,unlockedYaku:null,gemSelection:[],gemTiles:CustomFour.gems(c),pocchiModes:[],whitePocchi:c.tiles.some(t=>t.base==='z5'),pocchiAmethyst:false,goldPocchi:false,ganePocchi:false};}
+ if(extra.customFour){if(extra.nekkyou)throw Error('カスタムルールとハードモードは同時に使用できません');const c=CustomFour.validate(extra.customFour);return {...rule({...extra,customFour:null,gemSelection:[]}),customFour:c,customRuleName:c.name,nekkyou:c.gemMode==='hard'&&c.gemSelection.length>0,jewelSelectedOnly:true,jewelBonus:!!c.gemSelection.length,fullJewel:!!c.gemSelection.length,unlockedYaku:null,gemSelection:c.gemSelection,gemTiles:CustomFour.gems(c),pocchiModes:[],whitePocchi:c.tiles.some(t=>t.base==='z5')||c.gemSelection.some(id=>J.BY_ID[id].base==='z5'),pocchiAmethyst:c.gemSelection.includes('amethyst-white'),goldPocchi:c.gemSelection.includes('gold-pocchi'),ganePocchi:c.gemSelection.includes('gane-pocchi'),...(c.noDeadWall?{'裏ドラあり':false,'カンドラあり':false,'カン裏あり':false}: {})};}
 
  for(const key of ['四家立直流局あり','四風連打流局あり'])if(extra[key]!==undefined&&typeof extra[key]!=='boolean')throw Error('途中流局設定が不正です');
  if(extra.cpuLevel!==undefined)CpuProfiles.validate(extra.cpuLevel);
@@ -101,11 +101,11 @@ function openTargets(model,rules,self,tile,canRon=()=>true){
 class Game extends M.Game {
  constructor(players,done,extra={}) {
   super(players,done,rule({unlockedYaku:UNLOCK_YAKU[Math.floor(Math.random()*UNLOCK_YAKU.length)],...extra}),'宝石麻雀 — Offline');
-  this.replayRecord=Replay.create();this.replayRules=Replay.rules4(this._rule);this._openRiichi=[false,false,false,false];this.chips=[0,0,0,0];this.busted=new Set();this.bonusLog=[];
+  this.replayRecord=Replay.create();this.replayRules=Replay.rules4(this._rule);this._openRiichi=[false,false,false,false];this.chips=[0,0,0,0];this.homeRun=[false,false,false,false];this.busted=new Set();this.bonusLog=[];
  }
  reply(id,reply){const p=this._players[id];if(!this._reply[id]&&p?.model?.shoupai?.[p._menfeng]&&p.message){const legal=p._decisionOptions||actions(p,p.message);if(legal.length)Replay.decision(this.replayRecord,id,p.controller||'unknown',reply,legal,{...Replay.fourView(p),chips:this.chips.slice()});}return super.reply(id,reply);}
  exportReplay(id='four-'+this.replayRecord.startedAt){if(!this._paipu.rank?.length)throw Error('牌譜は対局終了後に出力できます');return Replay.finish('four',id,this._model.player.map((name,id)=>({id,name,controller:this._players[id].controller||'unknown'})),this.replayRules,this.replayRecord,settle(this._paipu),this._paipu);}
- qipai(shan){this._dealerPass=false;this._dealerChoiceOffered=false;this._openTrap=false;this._trapTargets=[];return super.qipai(shan);}
+ qipai(shan){this._dealerPass=false;this._dealerChoiceOffered=false;this._homeRunStart=this.homeRun.slice();this._openTrap=false;this._trapTargets=[];return super.qipai(shan);}
  dapai(tile){
   const m=this.model,view={...m,openRiichi:this._openRiichi},legal=this.get_dapai(),targets=t=>openTargets(view,this._rule,m.lunban,t,l=>this._neng_rong[l]);
   this._openTrap=!m.shoupai[m.lunban].lizhi&&!!legal?.length&&!this.allow_hule()&&!this.get_gang_mianzi()?.length&&legal.every(t=>targets(t).length>0);
@@ -128,7 +128,7 @@ class Game extends M.Game {
 if(!['hule','jieju'].includes(type)&&this._openRiichi?.some(Boolean)){const exposed={};for(let l=0;l<4;l++)if(this._openRiichi[l])exposed[l]=this.model.shoupai[l].toString();for(const m of msg)m.openHands=exposed;}return super.call_players(type,msg,timeout);}
  add_paipu(msg) {
   if(msg.pingju)msg.pingju.finalHands=this.model.shoupai.map(h=>h.toString());
-  if(msg.qipai)msg.qipai.chipBalances=this.chips.slice();
+  if(msg.qipai){msg.qipai.chipBalances=this.chips.slice();if(this._rule.customFour?.homeRun)msg.qipai.homeRun=this.homeRun.slice();}
   if(msg.hule){
    const before=this.chips.slice();
    const h=msg.hule;h.openTrap=!!this._openTrap&&h.baojia!==null;const ids=this.model.player_id, winner=ids[h.l], loser=h.baojia===null?null:ids[h.baojia];
@@ -139,15 +139,17 @@ if(!['hule','jieju'].includes(type)&&this._openRiichi?.some(Boolean)){const expo
    h.unlockedYaku=this._rule.unlockedYaku;
    h.unlockedChips=(h.hupai||[]).some(y=>y.name===h.unlockedYaku)?5:0;
    h.chipBreakdown=J.bonusBreakdown(h,this.model.defen[winner],this._rule.unlockedYaku,this._rule);
-   const n=h.chipBreakdown.perPayer;transfer(this.chips,winner,loser,n);
+   if(h.flowerCount){h.chipBreakdown.lines.push({label:'花牌',amount:h.flowerCount});h.chipBreakdown.perPayer+=h.flowerCount*(h.chipBreakdown.multiplier||1);}
+   const n=h.chipBreakdown.perPayer,home=this._rule.customFour?.homeRun,prior=this._homeRunStart||this.homeRun,willBust=ids.filter((id,seat)=>id!==winner&&this.model.defen[id]>=0&&this.model.defen[id]+h.fenpei[seat]<0&&!this.busted.has(id));
+   let total=0;const chipTransfers=[];for(const payer of ids.filter(id=>id!==winner&&(loser===null||id===loser))){const factor=home&&n>0?Special.homeRunFactor(prior,winner,payer,willBust):1,amount=n*factor;transfer(this.chips,winner,payer,amount);total+=amount;chipTransfers.push({from:payer,to:winner,amount,multiplier:factor});}if(home){h.homeRunBefore=prior.slice();this.homeRun=Special.homeRunNext(this.homeRun,[winner],ids.filter((id,seat)=>h.fenpei[seat]<0));h.homeRun=this.homeRun.slice();h.homeRunTransfers=chipTransfers;}
    const victims=[];
    for(let seat=0;seat<4;seat++) {
     const id=ids[seat];
     if(this.model.defen[id]>=0 && this.model.defen[id]+h.fenpei[seat]<0 && !this.busted.has(id)) {
-     transfer(this.chips,winner,id,this._rule.customFour?.tobiChips??(this._rule.nekkyou?5:10));this.busted.add(id);victims.push(id);
+     transfer(this.chips,winner,id,(this._rule.customFour?.tobiChips??(this._rule.nekkyou?5:10))*(home?Special.homeRunFactor(prior,winner,id,willBust):1));this.busted.add(id);victims.push(id);
     }
    }
-   h.tobiChips=this._rule.customFour?.tobiChips??(this._rule.nekkyou?5:10);h.jewelChips=n;h.jewelTotal=n*(loser===null?3:1);h.chipWinner=winner;h.chipLoser=loser;h.chipBalances=this.chips.slice();h.chipDelta=this.chips.map((v,id)=>v-before[id]);h.tobi=victims;this.bonusLog.push({winner,loser,n,victims});
+   h.tobiChips=this._rule.customFour?.tobiChips??(this._rule.nekkyou?5:10);h.jewelChips=n;h.jewelTotal=total;h.chipWinner=winner;h.chipLoser=loser;h.chipBalances=this.chips.slice();h.chipDelta=this.chips.map((v,id)=>v-before[id]);h.tobi=victims;this.bonusLog.push({winner,loser,n,victims});
   }
   Replay.event(this.replayRecord,Object.keys(msg)[0],msg);
   super.add_paipu(msg);
@@ -164,10 +166,11 @@ function saveResult(storage,id,results,rule) {
  for(const r of results){const t=record.totals[r.id]||{rankChips:0,bonusChips:0,games:0};record.totals[r.id]={rankChips:t.rankChips+r.rankChips,bonusChips:t.bonusChips+r.bonusChips,games:t.games+1};}
  record.games.push({id,at:new Date().toISOString(),results,ruleMeta:ResultRules.four(rule)});storage.setItem(key,JSON.stringify(record));return record;
 }
-module.exports={M,J,CustomFour,ResultRules,TileChips,CpuProfiles,Physical,UNLOCK_YAKU,indicatorNumber,garnetValue,rule,actions,cpu,openTargets,Player,Game,bonus,transfer,settle,saveResult};
+module.exports={M,J,Special,CustomFour,ResultRules,TileChips,CpuProfiles,Physical,UNLOCK_YAKU,indicatorNumber,garnetValue,rule,actions,cpu,openTargets,Player,Game,bonus,transfer,settle,saveResult};
 module.exports.Replay=require("offline/replay.js")(module.exports);
 module.exports.Sanma=require("offline/sanma/index.js")(module.exports);
 module.exports.RuleExchange=require("offline/rule-exchange.js")(module.exports);
+
 
 },
 "offline/cpu-profiles.js":function(module,exports,require){
@@ -190,6 +193,7 @@ function profile(level='standard',mode='four-standard'){
  const name=learned.selected?.[mode]||'balanced';return {...BASE,...CANDIDATES[name],...(learned.nextPolicy?.[mode]||{})};
 }
 module.exports={BASE,CANDIDATES,validate,profile,metadata:learned};
+
 
 },
 "offline/cpu-weights.js":function(module,exports,require){
@@ -706,6 +710,7 @@ module.exports={
   }
 };
 
+
 },
 "offline/reaction-gate.js":function(module,exports,require){
 'use strict';
@@ -727,6 +732,7 @@ module.exports = class ReactionGate {
   });}
  }
 };
+
 
 },
 "vendor/majiang-core/lib/index.js":function(module,exports,require){
@@ -751,6 +757,7 @@ module.exports = {
     Util:    Object.assign(require("vendor/majiang-core/lib/xiangting.js"),
                            require("vendor/majiang-core/lib/hule.js"))
 }
+
 
 
 },
@@ -814,6 +821,7 @@ module.exports = function(param = {}) {
 
     return rule;
 }
+
 
 
 },
@@ -1256,6 +1264,7 @@ module.exports = class Shoupai {
 }
 
 
+
 },
 "vendor/majiang-core/lib/shan.js":function(module,exports,require){
 /*
@@ -1294,27 +1303,35 @@ module.exports = class Shan {
             this._pai.push(pai.splice(Math.random()*pai.length, 1)[0]);
         }
 
-        this._baopai     = [this._pai[4]];
-        this._fubaopai   = rule['裏ドラあり'] ? [this._pai[9]] : null;
+        this._noDeadWall=rule.customFour?.noDeadWall===true;this._reserve=this._noDeadWall?0:14;this.flowers=[[],[],[],[]];this._seat=0;
+        // Add flowers only on the playable wall side and keep a normal tile
+        // at its very end, so extracting a flower always has a replacement.
+        for(let n=1;n<=4;n++)for(let i=0;i<(rule.customFour?.flowerCopies||0);i++){const low=this._reserve+1,index=low+Math.floor(Math.random()*(this._pai.length-low+1));this._pai.splice(index,0,'f'+n);}
+        this._baopai     = this._noDeadWall?[]:[this._pai[4]];
+        this._fubaopai   = !this._noDeadWall&&rule['裏ドラあり'] ? [this._pai[9]] : null;
         this._weikaigang = false;
         this._closed     = false;
     }
 
+    setSeat(seat){this._seat=seat;}
     zimo() {
         if (this._closed)     throw new Error(this);
         if (this.paishu == 0) throw new Error(this);
         if (this._weikaigang) throw new Error(this);
-        return this._pai.pop();
+        let tile=this._pai.pop();while(tile?.[0]==='f'){this.flowers[this._seat].push(tile);tile=this._pai.pop();}return tile;
     }
 
     gangzimo() {
         if (this._closed)             throw new Error(this);
         if (this.paishu == 0)         throw new Error(this);
         if (this._weikaigang)         throw new Error(this);
+        if(this._noDeadWall)return this.zimo();
         if (this._baopai.length == 5) throw new Error(this);
         this._weikaigang = this._rule['カンドラあり'];
         if (! this._weikaigang) this._baopai.push('');
-        return this._pai.shift();
+        const tile=this._pai.shift();
+        while(this._pai[this._reserve-1]?.[0]==='f'){const flower=this._pai.splice(this._reserve-1,1)[0];this._pai.push(flower);}
+        return tile;
     }
 
     kaigang() {
@@ -1329,7 +1346,7 @@ module.exports = class Shan {
 
     close() { this._closed = true; return this }
 
-    get paishu() { return this._pai.length - 14 }
+    get paishu() { return this._pai.slice(this._reserve).filter(t=>t[0]!=='f').length }
 
     get baopai() { return this._baopai.filter(x=>x) }
 
@@ -1339,6 +1356,7 @@ module.exports = class Shan {
              :                  null;
     }
 }
+
 
 
 },
@@ -1378,6 +1396,7 @@ module.exports = class He {
         return this._find[Majiang.Shoupai.normal_pai(p).slice(0,2)];
     }
 }
+
 
 
 },
@@ -1420,6 +1439,7 @@ module.exports = class Board {
         this.lizhibang  = 0;
         this.defen      = [];
         this.shan       = null;
+        this.flowers=null;this.homeRun=null;
         this.shoupai    = [];
         this.he         = [];
         this.player_id  = [0,1,2,3];
@@ -1442,6 +1462,8 @@ module.exports = class Board {
         this.changbang  = qipai.changbang;
         this.lizhibang  = qipai.lizhibang;
         this.shan       = new Shan(qipai.baopai);
+        if(Number.isInteger(qipai.remaining))this.shan.paishu=qipai.remaining;
+        this.flowers=qipai.flowers||null;this.homeRun=qipai.homeRun||null;
         for (let l = 0; l < 4; l++) {
             let paistr = qipai.shoupai[l] || '_'.repeat(13);
             this.shoupai[l] = Majiang.Shoupai.fromString(paistr);
@@ -1470,6 +1492,8 @@ module.exports = class Board {
         this.lizhi();
         this.lunban = zimo.l;
         this.shoupai[zimo.l].zimo(this.shan.zimo(zimo.p), false);
+        if(Number.isInteger(zimo.remaining))this.shan.paishu=zimo.remaining;
+        if(zimo.flowers)this.flowers=zimo.flowers;
     }
 
     dapai(dapai) {
@@ -1497,6 +1521,7 @@ module.exports = class Board {
     }
 
     hule(hule) {
+        if(hule.homeRun)this.homeRun=hule.homeRun;
         let shoupai = this.shoupai[hule.l];
         shoupai.fromString(hule.shoupai);
         if (hule.baojia != null) shoupai.dapai(shoupai.get_dapai().pop());
@@ -1540,6 +1565,7 @@ module.exports = class Board {
         this.lunban = -1;
     }
 }
+
 
 
 },
@@ -1762,6 +1788,7 @@ module.exports = class Game {
         model.shan = shan || new Majiang.Shan(this._rule);
         for (let l = 0; l < 4; l++) {
             let qipai = [];
+            model.shan.setSeat?.(l);
             for (let i = 0; i < 13; i++) {
                 qipai.push(model.shan.zimo());
             }
@@ -1800,6 +1827,7 @@ module.exports = class Game {
                 lizhibang:  model.lizhibang,
                 defen:      model.player_id.map(id => model.defen[id]),
                 baopai:     model.shan.baopai[0],
+                ...(this._rule.customFour?.flowerCopies||this._rule.customFour?.noDeadWall?{remaining:model.shan.paishu,flowers:model.shan.flowers?.map(f=>f.slice())||[[],[],[],[]]}:{}),
                 shoupai:    model.shoupai.map(shoupai => shoupai.toString())
             }
         };
@@ -1823,10 +1851,11 @@ module.exports = class Game {
 
         model.lunban = (model.lunban + 1) % 4;
 
+        model.shan.setSeat?.(model.lunban);
         let zimo = model.shan.zimo();
         model.shoupai[model.lunban].zimo(zimo);
 
-        let paipu = { zimo: { l: model.lunban, p: zimo } };
+        let paipu = { zimo: { l: model.lunban, p: zimo, ...(this._rule.customFour?.flowerCopies||this._rule.customFour?.noDeadWall?{remaining:model.shan.paishu,flowers:model.shan.flowers?.map(f=>f.slice())}: {}) } };
         this.add_paipu(paipu);
 
         let msg = [];
@@ -1950,13 +1979,14 @@ module.exports = class Game {
         this._diyizimo = false;
         this._yifa     = [0,0,0,0];
 
+        model.shan.setSeat?.(model.lunban);
         let zimo = model.shan.gangzimo();
         // Reveal the new indicator before delivering or recording the rinshan draw.
         if (! this._rule['カンドラ後乗せ'] ||
             this._gang.match(/^[mpsz][0-9A-G]{4}$/)) this.kaigang();
         model.shoupai[model.lunban].zimo(zimo);
 
-        let paipu = { gangzimo: { l: model.lunban, p: zimo } };
+        let paipu = { gangzimo: { l: model.lunban, p: zimo, ...(this._rule.customFour?.flowerCopies||this._rule.customFour?.noDeadWall?{remaining:model.shan.paishu,flowers:model.shan.flowers?.map(f=>f.slice())}: {}) } };
         this.add_paipu(paipu);
 
         let msg = [];
@@ -2015,6 +2045,7 @@ module.exports = class Game {
         let param = {
             rule:           this._rule,
             jewelChoice:    this._reply[model.player_id[menfeng]]?.jewelChoice,
+            flowerCount: this._rule.customFour?.flowerCopies?model.shan.flowers?.[menfeng]?.length||0:0,
             openRon:        !!rongpai && !!this._openRiichi[menfeng] && (!model.shoupai[model.lunban].lizhi || !this._hule_option && this._dapai.endsWith('*')),
             zhuangfeng:     model.zhuangfeng,
             menfeng:        menfeng,
@@ -2045,6 +2076,7 @@ module.exports = class Game {
         let paipu = {
             hule: {
                 l:          menfeng,
+                ...(param.flowerCount?{flowerCount:param.flowerCount,flowers:model.shan.flowers[menfeng].slice()}:{}),
                 shoupai:    rongpai ? shoupai.zimo(rongpai).toString()
                                     : shoupai.toString(),
                 baojia:     rongpai ? model.lunban : null,
@@ -2707,6 +2739,7 @@ module.exports = class Game {
 }
 
 
+
 },
 "offline/jewels.js":function(module,exports,require){
 'use strict';
@@ -2782,6 +2815,7 @@ function blackChips(tiles,mianzi){
 }
 module.exports={SOURCES,CATALOG,BY_ID,DEFAULT,NEKKYOU_SELECTION,EVENT_YAKU,TEN_CHIP_YAKU,effectiveRule,gemsFor,configure,rawTiles,owned,has,wildcard,number,garnet,full,modifyHan,bonus,bonusBreakdown,blackChips};
 
+
 },
 "offline/tile-chips.js":function(module,exports,require){
 'use strict';
@@ -2804,6 +2838,7 @@ function breakdown(config,tiles,{north=0}={}){
 }
 const summary=value=>validate(value).map(r=>label(r.tile)+' '+r.chips+'枚／1枚').join('・')||'なし';
 module.exports={BASES,validate,color,label,breakdown,summary};
+
 
 },
 "vendor/majiang-core/lib/xiangting.js":function(module,exports,require){
@@ -3015,6 +3050,7 @@ module.exports = {
     xiangting:        xiangting,
     tingpai:          tingpai
 }
+
 
 
 },
@@ -3762,6 +3798,7 @@ function hule(shoupai, rongpai, param) {
     if(param.rule.gemTiles)post_hupai=post_hupai.filter(y=>y.name!=='赤ドラ');
     const gemHan=items.reduce((n,g)=>n+g.han,0);
     if(gemHan)post_hupai.push({name:'宝石牌',fanshu:gemHan});
+    if(param.flowerCount)post_hupai.push({name:'花牌',fanshu:param.flowerCount});
     const eventItems=param.rule.jewelSelectedOnly?items.filter(g=>param.rule.gemSelection?.includes(g.id)):items;
     if((param.rule.nekkyou?new Set(eventItems.map(g=>g.id)).size:eventItems.length)>=3&&param.rule.jewelBonus)pre_hupai.push({name:'Jewel',fanshu:1});
     if(param.rule.fullJewel&&Jewel.full(param.rule.jewelSelectedOnly?{...param.rule,gemTiles:Object.fromEntries(Object.entries(param.rule.gemTiles).filter(([t,g])=>param.rule.gemSelection?.includes(g.id)))}:param.rule,eventItems))pre_hupai=[{name:'フルジュエル',fanshu:'*'},...pre_hupai.filter(y=>typeof y.fanshu==='string')];
@@ -3829,6 +3866,7 @@ module.exports = {
     hule_param:  hule_param,
     hule_mianzi: hule_mianzi,
 };
+
 
 
 },
@@ -4019,17 +4057,32 @@ module.exports = class Player {
 }
 
 
+
 },
 "offline/custom-four.js":function(module,exports,require){
 'use strict';
-const TileChips=require("offline/tile-chips.js");
+const TileChips=require("offline/tile-chips.js"),Special=require("offline/special-rules.js"),J=require("offline/jewels.js");
 const BASES=['m5','p5','s5','z5'],MARKERS=['0','A','B','C'];
 function integer(v,min,max,label){if(!Number.isSafeInteger(v)||v<min||v>max)throw Error(label+'は'+min+'〜'+max+'の整数です');return v;}
 function text(v,label){if(typeof v!=='string')throw Error(label+'が不正です');v=v.trim().replace(/\s+/g,' ');if(!v||[...v].length>40||/[\u0000-\u001f\u007f]/.test(v))throw Error(label+'は1〜40文字です');return v;}
-function validate(value){if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1)throw Error('カスタムルールの形式が不正です');const name=text(require("offline/result-rules.js").ruleName(value.name),'ルール名'),tiles=[],seen=new Set();if(!Array.isArray(value.tiles)||value.tiles.length>16)throw Error('牌の設定が不正です');for(const t of value.tiles){if(!t||!BASES.includes(t.base))throw Error('設定できる牌は五萬・五筒・五索・白ポッチです');const slot=integer(t.slot,0,3,'牌の位置'),key=t.base+':'+slot;if(seen.has(key))throw Error('同じ牌位置が重複しています');seen.add(key);tiles.push({base:t.base,slot,name:text(t.name,'牌の名前'),chips:integer(t.chips,0,1000,'祝儀枚数'),...(t.color===undefined?{}:{color:TileChips.color(t.color)})});}tiles.sort((a,b)=>BASES.indexOf(a.base)-BASES.indexOf(b.base)||a.slot-b.slot);const rankChips=value.rankChips??[50,25,-25,-50];if(!Array.isArray(rankChips)||rankChips.length!==4||rankChips.some(n=>!Number.isSafeInteger(n)||Math.abs(n)>10000)||rankChips.reduce((a,b)=>a+b)!==0)throw Error('順位祝儀は4人分・合計0の整数にしてください');return {version:1,name,tiles,tileChips:TileChips.validate(value.tileChips),ippatsuChips:integer(value.ippatsuChips??1,0,1000,'一発祝儀'),uraChips:integer(value.uraChips??1,0,1000,'裏ドラ祝儀'),coldChips:integer(value.coldChips??0,0,1000,'コールド祝儀'),tobiChips:integer(value.tobiChips??10,0,1000,'トビ賞'),rankChips:rankChips.slice()};}
-function gems(value){const c=validate(value),out={};for(const t of c.tiles){const token=t.base[0]+MARKERS[t.slot];out[token]={id:'custom-'+t.base+'-'+t.slot,name:t.name,base:t.base,han:t.base==='z5'?0:1,effect:'fixed',chips:t.chips,pocchi:t.base==='z5',custom:true,...(t.color?{color:t.color}:{})};}return out;}
+function validate(value){if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1)throw Error('カスタムルールの形式が不正です');const name=text(require("offline/result-rules.js").ruleName(value.name),'ルール名'),tiles=[],seen=new Set();if(!Array.isArray(value.tiles)||value.tiles.length>16)throw Error('牌の設定が不正です');for(const t of value.tiles){if(!t||!BASES.includes(t.base))throw Error('設定できる牌は五萬・五筒・五索・白ポッチです');const slot=integer(t.slot,0,3,'牌の位置'),key=t.base+':'+slot;if(seen.has(key))throw Error('同じ牌位置が重複しています');seen.add(key);tiles.push({base:t.base,slot,name:text(t.name,'牌の名前'),chips:integer(t.chips,0,1000,'祝儀枚数'),...(t.color===undefined?{}:{color:TileChips.color(t.color)})});}tiles.sort((a,b)=>BASES.indexOf(a.base)-BASES.indexOf(b.base)||a.slot-b.slot);const rankChips=value.rankChips??[50,25,-25,-50];if(!Array.isArray(rankChips)||rankChips.length!==4||rankChips.some(n=>!Number.isSafeInteger(n)||Math.abs(n)>10000)||rankChips.reduce((a,b)=>a+b)!==0)throw Error('順位祝儀は4人分・合計0の整数にしてください');const gemSelection=value.gemSelection??[];J.configure(gemSelection);const gemMode=value.gemMode??'normal';if(!['normal','hard'].includes(gemMode))throw Error('宝石モードが不正です');return {version:1,name,tiles,gemSelection:gemSelection.slice(),gemMode,flowerCopies:Special.flowers(value.flowerCopies),noDeadWall:Special.flag(value,'noDeadWall'),homeRun:Special.flag(value,'homeRun'),tileChips:TileChips.validate(value.tileChips),ippatsuChips:integer(value.ippatsuChips??1,0,1000,'一発祝儀'),uraChips:integer(value.uraChips??1,0,1000,'裏ドラ祝儀'),coldChips:integer(value.coldChips??0,0,1000,'コールド祝儀'),tobiChips:integer(value.tobiChips??10,0,1000,'トビ賞'),rankChips:rankChips.slice()};}
+function gems(value){const c=validate(value),out={};for(const t of c.tiles){const token=t.base[0]+MARKERS[t.slot];out[token]={id:'custom-'+t.base+'-'+t.slot,name:t.name,base:t.base,han:t.base==='z5'?0:1,effect:'fixed',chips:t.chips,pocchi:t.base==='z5',custom:true,...(t.color?{color:t.color}:{})};}const chosen=J.configure(c.gemSelection);for(const g of Object.values(chosen))for(const [t,x]of Object.entries(out))if(x.base===g.base)delete out[t];return {...out,...chosen};}
 function example(){return validate({version:1,name:'オススメ黒船風ルール',tiles:['m5','p5','s5'].flatMap(base=>['金','プラチナ','マリン'].map((name,slot)=>({base,slot,name,chips:[2,4,6][slot]}))),ippatsuChips:2,uraChips:2,coldChips:4,tobiChips:10,rankChips:[20,5,-5,-20]});}
 module.exports={validate,gems,example,BASES,MARKERS};
+
+
+},
+"offline/special-rules.js":function(module,exports,require){
+'use strict';
+// Optional mechanics shared by the three- and four-player engines.
+function flag(value,key){if(value[key]!==undefined&&typeof value[key]!=='boolean')throw Error(key+' の設定が不正です');return value[key]===true;}
+function flowers(value){const n=value??0;if(![0,1,2].includes(n))throw Error('花牌は0・4・8枚です');return n;}
+function homeRunFactor(status,winner,payer,busted){const all=status.every((v,i)=>i===winner||!v&&busted.includes(i));if(status[winner]&&all)return 6;return (status[winner]?2:1)*(!status[payer]&&busted.includes(payer)?2:1);}
+function homeRunNext(status,winners,losers){return status.map((value,id)=>winners.includes(id)?true:losers.includes(id)?false:value);}
+function candidates(M,J,hand,playable){const counts=new Map();for(const t of J.rawTiles(hand.toString())){const n=M.Shoupai.normal_pai(t).slice(0,2);counts.set(n,(counts.get(n)||0)+1);}const out=[];for(const s of ['m','p','s','z'])for(let n=1;n<=(s==='z'?7:9);n++){const t=s+n;if(!playable(t)||(counts.get(t)||0)>=4)continue;const h=hand.clone();h._bingpai[s][n]++;out.push([t,h]);}return out;}
+function mightyShanten(M,J,hand,playable){let best=13;for(const [,h] of candidates(M,J,hand,playable)){best=Math.min(best,M.Util.xiangting(h));if(best===-1)break;}return best;}
+function mightyWaits(M,J,hand,playable){if(hand._zimo)return [];const out=new Set();for(const [,h] of candidates(M,J,hand,playable)){for(const t of M.Util.tingpai(h)||[]){if(!playable(t))continue;try{const x=h.clone().zimo(t);const count=J.rawTiles(x.toString()).map(t=>M.Shoupai.normal_pai(t).slice(0,2)).filter(v=>v===t).length;if(count<=4&&M.Util.xiangting(x)<0)out.add(t);}catch{}}}return [...out].sort();}
+module.exports={flag,flowers,homeRunFactor,homeRunNext,candidates,mightyShanten,mightyWaits};
 
 },
 "offline/result-rules.js":function(module,exports,require){
@@ -4071,6 +4124,7 @@ function infer(game,rows){
  return type?meta(game,type):null;
 }
 module.exports={ruleName,four,sanma,validate,key,label,infer};
+
 
 },
 "offline/sanma/variants.js":function(module,exports,require){
@@ -4131,6 +4185,7 @@ const PRESET={...DEFAULTS,fiveSet:'mixed',fixedUma:true,rankOnly:true,southExten
 function validate(value={}){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('追加ルールが不正です');const result={...DEFAULTS};for(const [k,v]of Object.entries(value)){const f=FIELDS[k];if(!f)throw Error('未対応の追加ルールです：'+k);if(f.pending&&v===true)throw Error(f.label+'は条件確認中です');if(f.values?!f.values.includes(v):typeof v!=='boolean')throw Error(f.label+'の設定が不正です');result[k]=v;}if(value.tobiDouble===undefined&&value.tableTobi)result.tobiDouble=true;return result;}
 module.exports={FIELDS,DEFAULTS,PRESET,validate};
 
+
 },
 "offline/replay.js":function(module,exports,require){
 'use strict';
@@ -4138,7 +4193,7 @@ module.exports=function(E){
  const TileChips=require("offline/tile-chips.js");
  const {M,J}=E,clone=x=>x===undefined?null:JSON.parse(JSON.stringify(x)),schema='houseki-mahjong-replay',version=1;
  const EFFECTS={fixed:'基本祝儀にchips枚を加算',lapis:'和了の最終翻数が祝儀枚数',amethyst:'基本祝儀+1、祝儀倍率は通常2の使用枚数乗。ハードモードは1+使用枚数',pearl:'翻数2倍、祝儀+3',turquoise:'祝儀+4、食い下がりなし、副露後リーチ可（打牌後にも効果牌が必要）',black:'么九牌を祝儀化。タンヤオ5、暗刻5、暗槓10',garnet:'ドラ表示の数牌の最大数字。字牌の場合は裏表示を参照',crystal:'和了牌の数字。字牌0',tourmaline:'和了前持ち点の万・千・百の最大数字。ハードモードの0点は10',gane:'ガーネットとクリスタルの高い方',carnelian:'祝儀優先は-1翻+5枚、翻優先は+5翻-1枚'};
- function rules4(rule){const settings=clone(rule);delete settings.jewelIndicators;delete settings.jewelInherited;return {settings,mode:rule.customFour?'カスタム：'+rule.customFour.name:rule.nekkyou?'ハードモード':'通常',gemTiles:Object.fromEntries(Object.entries(rule.gemTiles||{}).map(([token,g])=>[token,{...clone(g),description:EFFECTS[g.effect],wildcard:g.pocchi?(g.id==='gold-pocchi'?'役ありテンパイでツモ時、万能（副露可）':'リーチ後ツモ時、万能'):null}])),summary:rule.customFour?['カスタム：'+rule.customFour.name,'東風、25000点開始、55000点コールド、1本場1500点','特殊な5は各1翻、ポッチはリーチ後のツモで万能。追加効果は固定祝儀のみ','一発1翻につき'+rule.customFour.ippatsuChips+'枚、裏ドラ1翻につき'+rule.customFour.uraChips+'枚','順位祝儀 '+rule.customFour.rankChips.join('/')+'、トビ '+rule.customFour.tobiChips+'枚、コールド '+rule.customFour.coldChips+'枚オール','牌別祝儀：'+TileChips.summary(rule.customFour.tileChips),'Jewel・フルジュエル・抽選祝儀手役は不採用']:['東風、25000点開始、55000点コールド、東と西は場風牌','1本場1500点、切り上げ満貫、槓ドラ先めくり','順位祝儀 '+(rule.nekkyou?'+15/+5/-5/-15、トビ5枚、コールド3枚オール':'＋50/＋25/−25/−50、トビ10'),'通常祝儀はロン放銃者払い・ツモ各家払い',rule.nekkyou?'全役解放：5枚役＝一盃口・一気通貫・三色同順・混一色・鳴き清一色・七対子・対々和・三暗刻・チャンタ・愚形オープン。10枚役＝三色同刻・門前清一色・二盃口・純チャン。アメジスト等の倍率適用前':'祝儀手役は '+rule.unlockedYaku+'、基本祝儀+5。アメジスト等の倍率適用前','親和了・テンパイ流局後の任意親流しあり。本場0へ。CPUも選択','フルジュエル：採用数牌宝石を全使用、ポッチ2種類以上。Jewel：通常は効果適用される宝石3枚以上、ハードモードは宝石3種類以上、1翻']};}
+ function rules4(rule){const settings=clone(rule);delete settings.jewelIndicators;delete settings.jewelInherited;return {settings,mode:rule.customFour?'カスタム：'+rule.customFour.name:rule.nekkyou?'ハードモード':'通常',gemTiles:Object.fromEntries(Object.entries(rule.gemTiles||{}).map(([token,g])=>[token,{...clone(g),description:EFFECTS[g.effect],wildcard:g.pocchi?(g.id==='gold-pocchi'?'役ありテンパイでツモ時、万能（副露可）':'リーチ後ツモ時、万能'):null}])),summary:rule.customFour?['カスタム：'+rule.customFour.name,'東風、25000点開始、55000点コールド、1本場1500点','特殊な5は各1翻、選択宝石 '+(rule.customFour.gemSelection?.length||0)+'種、花牌 '+((rule.customFour.flowerCopies||0)*4)+'枚'+(rule.customFour.noDeadWall?'、王牌なし':'')+(rule.customFour.homeRun?'、満塁ホームラン':''),'一発1翻につき'+rule.customFour.ippatsuChips+'枚、裏ドラ1翻につき'+rule.customFour.uraChips+'枚','順位祝儀 '+rule.customFour.rankChips.join('/')+'、トビ '+rule.customFour.tobiChips+'枚、コールド '+rule.customFour.coldChips+'枚オール','牌別祝儀：'+TileChips.summary(rule.customFour.tileChips),'Jewel・フルジュエル・抽選祝儀手役は不採用']:['東風、25000点開始、55000点コールド、東と西は場風牌','1本場1500点、切り上げ満貫、槓ドラ先めくり','順位祝儀 '+(rule.nekkyou?'+15/+5/-5/-15、トビ5枚、コールド3枚オール':'＋50/＋25/−25/−50、トビ10'),'通常祝儀はロン放銃者払い・ツモ各家払い',rule.nekkyou?'全役解放：5枚役＝一盃口・一気通貫・三色同順・混一色・鳴き清一色・七対子・対々和・三暗刻・チャンタ・愚形オープン。10枚役＝三色同刻・門前清一色・二盃口・純チャン。アメジスト等の倍率適用前':'祝儀手役は '+rule.unlockedYaku+'、基本祝儀+5。アメジスト等の倍率適用前','親和了・テンパイ流局後の任意親流しあり。本場0へ。CPUも選択','フルジュエル：採用数牌宝石を全使用、ポッチ2種類以上。Jewel：通常は効果適用される宝石3枚以上、ハードモードは宝石3種類以上、1翻']};}
  function rules3(g){const S=E.Sanma;const fields=Object.fromEntries(Object.entries(S.H.FIELDS).map(([key,f])=>[key,{value:g.options.house[key],label:f.label,selected:f.values?f.labels[f.values.indexOf(g.options.house[key])]:g.options.house[key]}]));return {settings:clone(g.options),engineRule:clone(g.rule),house:fields,pocchi:S.POCCHI,pocchiNames:S.POCCHI_NAMES,flowerNames:S.FLOWERS,summary:g.options.customSanma?S.Custom.describe(g.options.customSanma): ['東風35000点開始、萬子2〜8を除く、華は抜き牌、30符固定、ツモ損なし','人和なし。親流しなし。槓ドラ先めくり。持ち点・チップは別計算','北抜きと華抜き、リーチ/オープン/シュバの採用はsettings参照','ポッチ：normal通常/reverse支払い/double倍受取/reverseDouble倍支払い。リーチ後ツモで万能','シュバは各家1ゲーム1回、受取2倍。トビ倍払い有効時、ツモは飛んだ支払者のみ2倍、シュバと重複','春 linked=春枚数×華総数の差分即時祝儀、fixed=抜き時1枚、tulip=リーチ和了時チューリップ、off=なし','夏 rank=打点ランク上昇、han=加翻。秋 dora=5筒索加翻、chips=祝儀、double=5筒索打点祝儀倍','冬 alice=アリス、tulip=チューリップ、chips=1効果あたり2枚、dice=1効果あたりサイコロ1個。ロンの支払元はwinterRonPayer参照','点数・役・追加祝儀の細則はhouseの全項目を参照。通常麻雀の標準ルールだけでは評価しない']};}
  function notation(gems={}){const tiles={};for(const s of ['m','p','s','z'])for(let n=1;n<=(s==='z'?7:9);n++)tiles[s+n]={normal:s+n,name:s==='z'?['','東','南','西','北','白','發','中'][n]:n+({m:'萬',p:'筒',s:'索'}[s])};for(const [t,g]of Object.entries(gems))tiles[t]={normal:g.base,name:g.name,gemId:g.id,...(g.pocchiType?{pocchiType:g.pocchiType}:{}),...(g.color?{color:g.color}:{})};return {roundNumbers:'四麻はhand=0が東1局、wind=0東/1南。サンマはhand=1東1局、4南1局。seat=0東/1南/2西/3北。playerIdは風席ではなく固定ID',suits:{m:'萬子',p:'筒子',s:'索子',z:'字牌',f:'華'},tiles,handFormat:'m123p456s789z11,p123- は手牌と副露。逗点以降は副露。牌文字A/B/C/D/E/F/G/0は特殊牌。D/Eは3、F/Gは7、0/A/B/Cは5へ正規化し、字牌はnormalを参照',suffixes:{_:'ツモ切り（手牌末尾のツモ牌にも使用）','*':'リーチ宣言','+':'下家から（四麻の相対方向記号。サンマはfromとactorを優先）','=':'対面から','-':'上家から（河では鳴かれた印にも使用）'},seatMapping:'全playerIdは対局開始時の固定ID。四麻の生ログlはその局の風席。各決定のplayerIdsBySeatで変換。サンマは固定ID',unknown:'decision.viewには本人の手牌と公開情報のみ。他家の伏せ手牌・山・未公開裏ドラを含めない'};}
  function create(){return {startedAt:new Date().toISOString(),seq:0,events:[],decisions:[]};}
@@ -4149,6 +4204,7 @@ module.exports=function(E){
  function finish(mode,id,players,rules,record,results,raw){const dictionary=notation(mode==='four'?rules.settings.gemTiles:{});if(mode==='sanma'){for(const s of ['p','s']){dictionary.tiles[s+'0']={normal:s+'5',name:['points','bingo'].includes(rules.settings?.customSanma?.scoring)?'赤5'+s:'金5'+s};dictionary.tiles[s+'A']={normal:s+'5',name:'赤5'+s};}for(const [type,t]of Object.entries(rules.pocchi))dictionary.tiles[t]={normal:'z5',name:rules.pocchiNames[type],pocchiType:type};if(rules.settings?.customSanma)Object.assign(dictionary.tiles,notation(rules.engineRule?.gemTiles||{}).tiles);for(let i=1;i<=4;i++)dictionary.tiles['f'+i]={name:rules.flowerNames[i-1],extracted:true};}return {schema,schemaVersion:version,matchId:id,mode,startedAt:record.startedAt,finishedAt:record.finishedAt||(record.finishedAt=new Date().toISOString()),players:clone(players),rules:clone(rules),notation:dictionary,analysisInstructions:['各CPU・人間の打牌を同じ条件で評価する。controllerで識別しplayerIdを指定可能','評価時は対象decisionのviewとlegalActions、ルールのみを使う。後続events・終局後の他家手牌・裏ドラから逆算しない','シャンテン・受入れ・宝石価値・祝儀期待値・順位と持ち点・守備を考慮し、chosenと代替手を比較する','rawPaipu/eventsは再現・検証用の全情報。自動評価結果は含まない。ランダム祝儀の結果と選択の良否を分離する'],events:clone(record.events),decisions:clone(record.decisions),results:clone(results),rawPaipu:clone(raw)};}
  return {clone,create,event,decision,fourView,sanmaView,rules4,rules3,finish};
 };
+
 
 },
 "offline/physical.js":function(module,exports,require){
@@ -4181,6 +4237,7 @@ module.exports=function install(M){
  }
  return {normalized,available};
 };
+
 
 },
 "offline/cpu.js":function(module,exports,require){
@@ -4297,6 +4354,7 @@ module.exports=function(M,J){
  };
 };
 
+
 },
 "offline/defense.js":function(module,exports,require){
 'use strict';
@@ -4317,6 +4375,7 @@ module.exports=function analyze({tile,visible,river=[],concealedTiles=13}){
  const h=Math.max(1,Math.min(concealedTiles,total)),single=total?h*u/total:0,pairExpectation=total>1?choose2(h)*pairs/choose2(total):0,expected=single+pairExpectation;
  return {score:expected/(1+expected),combinations:pairs+u,single:u,pairs,shapes,safe:false};
 };
+
 
 },
 "offline/cpu-search.js":function(module,exports,require){
@@ -4388,6 +4447,7 @@ function valuedForecast(hand,{shanten,waits,left,normal,keep=()=>0,unseen=100,ex
  return {value:value/Math.max(1,unseen)**2,nodes:Math.min(nodes,budget),scoreCalls:calls};
 }
 module.exports={rankValue,placementGain,defenseFactor,forecast,valuedForecast};
+
 
 },
 "offline/cpu-legacy.js":function(module,exports,require){
@@ -4486,20 +4546,22 @@ module.exports=function(M,J){
  };
 };
 
+
 },
 "offline/dealer-choice.js":function(module,exports,require){
 'use strict';
 // Only settled/provisional public scores and the round number affect this decision.
 module.exports=function shouldPassDealer(points,self,round){const others=points.filter((_,id)=>id!==self),lead=points[self]-Math.max(...others);return lead>0&&(round>=points.length-2||lead>=12000);};
 
+
 },
 "offline/sanma/index.js":function(module,exports,require){
 'use strict';
 module.exports=function(E){
- const S=require("offline/sanma/scoring.js")(E),{M,J,Replay:R}=E,analyzeDefense=require("offline/defense.js"),Search=require("offline/cpu-search.js");
+ const Special=require("offline/special-rules.js"),S=require("offline/sanma/scoring.js")(E),{M,J,Replay:R}=E,analyzeDefense=require("offline/defense.js"),Search=require("offline/cpu-search.js");
  const signedDirection=(from,to)=>from===(to+1)%3?'+':'-';
  class Game{
-  constructor(extra={}){this.replayRecord=R.create();this.options=S.options(extra);this.replayOptions=R.clone(this.options);this.rule=S.rule(this.options.house,this.options.customSanma);this.rng=extra.rng||Math.random;this.id=globalThis.crypto?.randomUUID?.()||Date.now()+'-'+Math.random();this.names=extra.names||['あなた','CPU 1','CPU 2'];this.points=Array(3).fill(this.options.customSanma?.startPoints??35000);this.chips=[0,0,0];this.danDeposits=[0,0,0];if(extra.startSeat!==undefined&&!['random',0,1,2,'0','1','2'].includes(extra.startSeat))throw Error('開始席が不正です');this.initialDealer=extra.startSeat==='random'?Math.floor(this.rng()*3):(3-Number(extra.startSeat??0))%3;this.dealer=this.initialDealer;this.round=1;this.honba=0;this.sticks=0;this.log=[];this.ledger=[];this.phase='idle';this.shubaUsed=[false,false,false];this.rounds=0;this.startRound();}
+  constructor(extra={}){this.replayRecord=R.create();this.options=S.options(extra);this.replayOptions=R.clone(this.options);this.rule=S.rule(this.options.house,this.options.customSanma);this.rng=extra.rng||Math.random;this.id=globalThis.crypto?.randomUUID?.()||Date.now()+'-'+Math.random();this.names=extra.names||['あなた','CPU 1','CPU 2'];this.points=Array(3).fill(this.options.customSanma?.startPoints??35000);this.chips=[0,0,0];this.homeRun=[false,false,false];this.danDeposits=[0,0,0];if(extra.startSeat!==undefined&&!['random',0,1,2,'0','1','2'].includes(extra.startSeat))throw Error('開始席が不正です');this.initialDealer=extra.startSeat==='random'?Math.floor(this.rng()*3):(3-Number(extra.startSeat??0))%3;this.dealer=this.initialDealer;this.round=1;this.honba=0;this.sticks=0;this.log=[];this.ledger=[];this.phase='idle';this.shubaUsed=[false,false,false];this.rounds=0;this.startRound();}
   danMode(){return this.options.customSanma?.scoring==='dan';}
   beginDanWin(winners,loser){if(!this.danMode())return false;if(winners.some(id=>this.danSpecial[id])&&!this.danExtraIndicators){this.dead.push(...this.danIndicatorReserve.splice(0,4));this.danExtraIndicators=2;}this.pendingDanWin={winners:winners.slice(),loser};this.danChoiceQueue=[];for(const id of winners)if(this.hands[id].lizhi)for(const [index,t]of this.ura.entries())if(S.Dan.descriptor(t,this.rule).pocchi)this.danChoiceQueue.push({id,index,tile:t});this._danWinReady=true;if(this.danChoiceQueue.length){this.phase='danChoice';this.turn=this.danChoiceQueue[0].id;return true;}return false;}
   danChoiceActions(){const q=this.danChoiceQueue[0];return S.Dan.hiddenOptions(S.Dan.descriptor(q.tile,this.rule),this.options.customSanma).map(choice=>({label:'裏ドラ：'+({black:'',red:'赤',gold:'金',platinum:'プラチナ'})[choice.color]+E.TileChips.label(choice.base),reply:{danDora:choice}}));}
@@ -4507,16 +4569,16 @@ module.exports=function(E){
   settleDanDeposits(winner=null){if(!this.danMode())return;const total=this.danDeposits.reduce((a,b)=>a+b),before=this.chips.slice();for(let id=0;id<3;id++)if(this.danDeposits[id]){if(winner===null){for(let other=0;other<3;other++)if(other!==id)this.chips[other]+=this.danDeposits[id]/2;}else this.chips[winner]+=this.danDeposits[id];this.danDeposits[id]=0;}const delta=this.chips.map((n,i)=>n-before[i]);if(delta.some(Boolean))this.ledger.push({label:winner===null?'特殊リーチ流局祝儀':'特殊リーチ供託受取',winner,loser:null,n:0,delta});return total;}
   tileConfig(){return ['points','dan'].includes(this.options.customSanma?.scoring)?this.options.customSanma:null;}
   extract(id,t){this.extractedTiles[id].push(t);if(this.danMode()&&this.options.customSanma.danExtractTiming==='instant'&&S.normal(t)==='m5'){const n=S.Dan.COLORS[S.Dan.descriptor(t,this.rule).color]||this.rule.gemTiles?.[t]?.chips||0;if(n)this.chipPay(id,null,n,'抜き五萬祝儀');}if(S.normal(t)==='z4')this.north[id]++;R.event(this.replayRecord,'nuki',{round:this.rounds,playerId:id,tile:t});this.log.unshift(this.names[id]+'：'+E.TileChips.label(S.normal(t))+'を抜きました');}
-  shanten(hand){if(this.options.customSanma?.scoring==='bingo'){const raw=J.rawTiles(hand.toString()),c=S.Bingo.counts(raw);let n=S.shanten(hand);if(!hand._fulou.length){const unique=S.Bingo.ORPHANS.filter(t=>c.has(t)).length,pair=S.Bingo.ORPHANS.some(t=>(c.get(t)||0)>1);n=Math.min(n,13-unique-(pair?1:0),raw.filter(t=>!['p7','s7'].includes(t)).length-(hand._zimo?1:0));}if(n===0&&!hand._zimo&&!this.waits(hand).length)return 1;return n;}return ['points','dan'].includes(this.options.customSanma?.scoring)?M.Util.xiangting(hand):S.shanten(hand);}
-  waits(hand){if(this.options.customSanma?.scoring==='bingo'){if(hand._zimo)return [];const out=[];for(const suit of ['p','s','z'])for(let n=1;n<=(suit==='z'?7:9);n++){const tile=suit+n;let h;try{h=hand.clone().zimo(tile);}catch{continue;}const raw=J.rawTiles(h.toString()),all=S.Bingo.allSeven(raw,{open:h._fulou.length>0});if(!S.Bingo.withinFour(raw)&&!all)continue;if(all||S.Bingo.sevenOrphans(raw,{open:h._fulou.length>0})||S.Bingo.pairs(raw,h._fulou.length>0)||M.Util.xiangting(h)<0)out.push(tile);}return out;}return ['points','dan'].includes(this.options.customSanma?.scoring)?(hand._zimo?[]:M.Util.tingpai(hand).filter(t=>S.Custom.Tiles.playable(this.options.customSanma,t))):S.waits(hand);}
+  shanten(hand){if(this.options.customSanma?.mighty){this._mightyShantenCache??=new Map();const key=hand.toString();if(!this._mightyShantenCache.has(key)){if(this._mightyShantenCache.size>=1024)this._mightyShantenCache.clear();this._mightyShantenCache.set(key,Special.mightyShanten(M,J,hand,t=>S.Custom.Tiles.playable(this.options.customSanma,t)));}return this._mightyShantenCache.get(key);}if(this.options.customSanma?.scoring==='bingo'){const raw=J.rawTiles(hand.toString()),c=S.Bingo.counts(raw);let n=S.shanten(hand);if(!hand._fulou.length){const unique=S.Bingo.ORPHANS.filter(t=>c.has(t)).length,pair=S.Bingo.ORPHANS.some(t=>(c.get(t)||0)>1);n=Math.min(n,13-unique-(pair?1:0),raw.filter(t=>!['p7','s7'].includes(t)).length-(hand._zimo?1:0));}if(n===0&&!hand._zimo&&!this.waits(hand).length)return 1;return n;}return ['points','dan'].includes(this.options.customSanma?.scoring)?M.Util.xiangting(hand):S.shanten(hand);}
+  waits(hand){if(this.options.customSanma?.mighty){if(hand._zimo)return [];this._mightyCache??=new Map();const key=hand.toString();if(!this._mightyCache.has(key)){if(this._mightyCache.size>=256)this._mightyCache.clear();this._mightyCache.set(key,Special.mightyWaits(M,J,hand,t=>S.Custom.Tiles.playable(this.options.customSanma,t)));}return this._mightyCache.get(key).slice();}if(this.options.customSanma?.scoring==='bingo'){if(hand._zimo)return [];const out=[];for(const suit of ['p','s','z'])for(let n=1;n<=(suit==='z'?7:9);n++){const tile=suit+n;let h;try{h=hand.clone().zimo(tile);}catch{continue;}const raw=J.rawTiles(h.toString()),all=S.Bingo.allSeven(raw,{open:h._fulou.length>0});if(!S.Bingo.withinFour(raw)&&!all)continue;if(all||S.Bingo.sevenOrphans(raw,{open:h._fulou.length>0})||S.Bingo.pairs(raw,h._fulou.length>0)||M.Util.xiangting(h)<0)out.push(tile);}return out;}return ['points','dan'].includes(this.options.customSanma?.scoring)?(hand._zimo?[]:M.Util.tingpai(hand).filter(t=>S.Custom.Tiles.playable(this.options.customSanma,t))):S.waits(hand);}
   get publicWaits(){return this.hands.map((hand,id)=>{if(!this.danMode()||!this.danSpecial?.[id]||!hand.lizhi)return [];const ready=hand._zimo?.length===2?hand.clone().dapai(hand._zimo):hand;return this.waits(ready);});}
   get actor(){return ['react','rob','robClosed','nuki'].includes(this.phase)?this.responders[this.responseIndex]:this.turn;}
-  get indicators(){return this.dead.slice(0,((this.danMode()?this.options.customSanma.danInitialIndicators+this.danExtraIndicators:this.options.customSanma?.scoring==='bingo'?1:2)+this.kans)*2).filter((_,i)=>i%2===0);}
-  get ura(){return this.dead.slice(0,((this.danMode()?this.options.customSanma.danInitialIndicators+this.danExtraIndicators:this.options.customSanma?.scoring==='bingo'?1:2)+this.kans)*2).filter((_,i)=>i%2===1);}
+  get indicators(){if(this.options.customSanma?.noDeadWall)return [];return this.dead.slice(0,((this.danMode()?this.options.customSanma.danInitialIndicators+this.danExtraIndicators:this.options.customSanma?.scoring==='bingo'?1:2)+this.kans)*2).filter((_,i)=>i%2===0);}
+  get ura(){if(this.options.customSanma?.noDeadWall||this.options.customSanma?.mighty)return [];return this.dead.slice(0,((this.danMode()?this.options.customSanma.danInitialIndicators+this.danExtraIndicators:this.options.customSanma?.scoring==='bingo'?1:2)+this.kans)*2).filter((_,i)=>i%2===1);}
   spring(id,flower){const before=this.flowers[id].slice();this.flowers[id].push(flower);R.event(this.replayRecord,'flower',{round:this.rounds,playerId:id,tile:flower});const n=S.springDelta(before,this.flowers[id],this.options);if(n)this.chipPay(id,null,n,'春の即時祝儀');this.log.unshift(this.names[id]+'：'+S.FLOWERS[+flower[1]-1]+'を抜きました');}
-  chipPay(winner,loser,n,label){if(this.options.customSanma?.scoring==='bingo'&&label==='トビ賞')return;if(this.options.customSanma?.scoring==='points'&&(label!=='和了祝儀'||!n))return;const delta=[0,0,0];for(let i=0;i<3;i++)if(i!==winner&&(loser===null||i===loser)){const amount=n*(this.shuba?.[n>0?winner:i]?2:1);this.chips[i]-=amount;this.chips[winner]+=amount;delta[i]-=amount;delta[winner]+=amount;}this.ledger.push({winner,loser,n,label,delta});}
-  take(id){while(this.wall.length||this.bingoRinshan?.length){const t=this.bingoRinshan?.length?this.bingoRinshan.shift():this.wall.pop();const c=this.tileConfig();if(c){const r=S.Custom.Tiles.settings(c,S.normal(t));if(r.extract&&!r.hand){this.extract(id,t);continue;}}if(t[0]==='f'){this.spring(id,t);continue;}return t;}return null;}
-  startRound(){this.roundLedgerStart=this.ledger.length;this.phase='dealing';this.rounds++;this.draws=[0,0,0];this.shuba=[false,false,false];this.riichiDeposit=[0,0,0];this.discardedDora=[false,false,false];this.rule['場風牌']=[this.round>3?2:1];this.anyCalls=false;this.pao=[{}, {}, {}];this.kans=0;this.hands=[];this.rivers=[[],[],[]];this.flowers=[[],[],[]];this.north=[0,0,0];this.extractedTiles=[[],[],[]];this.ippatsu=[false,false,false];this.openRiichi=[false,false,false];this.furiten=[false,false,false];this.mustDiscard=false;this.rinshan=false;this.last=null;this.roundStartPoints=this.points.slice();this.roundStartChips=this.chips.slice();const wall=S.makeWall(this.options,this.rng);this.danExtraIndicators=0;this.danChoices=[[],[],[]];this.danSpecial=[false,false,false];this.danChoiceQueue=[];this.jewelChoices=[null,null,null];this._danWinReady=false;this.bingoRinshan=[];this.dead=wall.splice(0,this.danMode()?this.options.customSanma.danInitialIndicators*2:this.options.customSanma?.scoring==='bingo'?14:4);this.danIndicatorReserve=this.danMode()?wall.splice(0,4):[];this.kanReserve=this.options.house.unlimitedKan?wall.splice(0,2):[];this.wall=wall;for(let id=0;id<3;id++){const tiles=[];for(let j=0;j<13;j++)tiles.push(this.take(id));this.hands.push(new M.Shoupai(tiles,this.options.customSanma?.scoring==='bingo'));}R.event(this.replayRecord,'qipai',{round:this.rounds,hand:this.round,dealer:this.dealer,honba:this.honba,sticks:this.sticks,points:this.points.slice(),chips:this.chips.slice(),hands:this.hands.map(h=>h.toString()),indicators:this.indicators.slice(),north:this.north.slice(),flowers:this.flowers});this.turn=this.dealer;this.draw();}
+  chipPay(winner,loser,n,label){if(this.options.customSanma?.scoring==='bingo'&&label==='トビ賞')return;if(this.options.customSanma?.scoring==='points'&&(label!=='和了祝儀'||!n))return;const delta=[0,0,0];for(let i=0;i<3;i++)if(i!==winner&&(loser===null||i===loser)){const factor=this._homeRunSettlement&&n>0&&['和了祝儀','トビ賞'].includes(label)?Special.homeRunFactor(this._homeRunSettlement.status,winner,i,this._homeRunSettlement.busted):this._homeRunSettlement&&n>0&&label!=='特殊リーチ供託受取'&&label!=='特殊リーチ流局祝儀'?Special.homeRunFactor(this._homeRunSettlement.status,winner,i,this._homeRunSettlement.busted):1;const amount=n*factor*(this.shuba?.[n>0?winner:i]?2:1);this.chips[i]-=amount;this.chips[winner]+=amount;delta[i]-=amount;delta[winner]+=amount;}this.ledger.push({winner,loser,n,label,delta});}
+  take(id){while(this.wall.length||this.bingoRinshan?.length){const t=this.bingoRinshan?.length?this.bingoRinshan.shift():this.wall.pop();if(t[0]==='f'){this.spring(id,t);continue;}const c=this.tileConfig();if(c){const r=S.Custom.Tiles.settings(c,S.normal(t));if(r.extract&&!r.hand){this.extract(id,t);continue;}}return t;}return null;}
+  startRound(){this.roundLedgerStart=this.ledger.length;this.phase='dealing';this.rounds++;this.draws=[0,0,0];this.shuba=[false,false,false];this.riichiDeposit=[0,0,0];this.discardedDora=[false,false,false];this.rule['場風牌']=[this.round>3?2:1];this.anyCalls=false;this.pao=[{}, {}, {}];this.kans=0;this.hands=[];this.rivers=[[],[],[]];this.flowers=[[],[],[]];this.north=[0,0,0];this.extractedTiles=[[],[],[]];this.ippatsu=[false,false,false];this.openRiichi=[false,false,false];this.furiten=[false,false,false];this.mustDiscard=false;this.rinshan=false;this.last=null;this.roundStartPoints=this.points.slice();this.roundStartChips=this.chips.slice();const wall=S.makeWall(this.options,this.rng);this.danExtraIndicators=0;this.danChoices=[[],[],[]];this.danSpecial=[false,false,false];this.danChoiceQueue=[];this.jewelChoices=[null,null,null];this._danWinReady=false;this.bingoRinshan=[];this.dead=wall.splice(0,this.options.customSanma?.noDeadWall?0:this.danMode()?this.options.customSanma.danInitialIndicators*2:this.options.customSanma?.scoring==='bingo'?14:4);this.danIndicatorReserve=this.danMode()?wall.splice(0,4):[];this.kanReserve=this.options.house.unlimitedKan?wall.splice(0,2):[];this.wall=wall;for(let id=0;id<3;id++){const tiles=[];for(let j=0;j<(this.options.customSanma?.mighty?12:13);j++)tiles.push(this.take(id));this.hands.push(new M.Shoupai(tiles,this.options.customSanma?.scoring==='bingo'));}R.event(this.replayRecord,'qipai',{round:this.rounds,hand:this.round,dealer:this.dealer,honba:this.honba,sticks:this.sticks,points:this.points.slice(),chips:this.chips.slice(),hands:this.hands.map(h=>h.toString()),indicators:this.indicators.slice(),north:this.north.slice(),flowers:this.flowers});this.turn=this.dealer;this.draw();}
   draw(rinshan=false,air=false){this.rinshan=rinshan;this.mustDiscard=false;const t=this.take(this.turn);if(!t)return this.drawnGame();if(!this.hands[this.turn].lizhi)this.furiten[this.turn]=false;this.hands[this.turn].zimo(t);R.event(this.replayRecord,rinshan?'gangzimo':'zimo',{round:this.rounds,playerId:this.turn,tile:t,remaining:this.wall.length});if(!air)this.draws[this.turn]++;this.phase='turn';}
   score(id,hand=this.hands[id],ron=null,{honba=this.honba,rob=false,preview=false,jewelChoice=this.jewelChoices?.[id]}={}){return S.score({hand,ron,seat:(id-this.dealer+3)%3,rule:this.rule,indicators:this.indicators,ura:preview?[]:this.ura,north:this.north[id],extractedTiles:this.extractedTiles[id],pointsBefore:this.points[id],flowers:this.flowers[id],flowerRules:this.options.flowerRules,ippatsu:this.ippatsu[id],rinshan:!ron&&this.rinshan,last:this.wall.length===0,honba,qianggang:rob,tianhu:!ron&&!hand.lizhi&&!this.anyCalls&&this.draws[id]===1&&!this.rivers[id].length?(id===this.dealer?1:2):0,house:this.options.house,customSanma:this.options.customSanma,bingoWall:preview?null:this.wall,danChoices:this.danChoices?.[id]||[],jewelChoice,roundWind:this.round>3?1:0,discardedDora:this.discardedDora[id],openPush:!!ron&&this.openRiichi[id]&&(!!this.last?.openTrap||this.options.house.openPushYakuman&&(!this.hands[this.last?.from]?.lizhi||this.last?.riichi)),openRiichi:this.openRiichi[id]});}
   canRon(id){if(this.furiten[id]||this.phase==='nuki'&&this.north[id]>0)return false;const wait=this.waits(this.hands[id]);if(this.rivers[id].some(t=>wait.includes(S.normal(t))))return false;const r=this.score(id,this.hands[id],this.last.tile+signedDirection(this.last.from,id),{rob:this.phase==='rob',preview:true});if(!r)return false;if(this.phase==='robClosed'&&!r.yaku.some(y=>/国士無双/.test(y.name)))return false;if(this.phase==='nuki'&&!r.yaku.some(y=>/国士無双|四喜|字一色|萬子混一色/.test(y.name)))return false;return true;}
@@ -4526,14 +4588,14 @@ module.exports=function(E){
   actions(){if(this.options.customSanma?.gemMode==='hard')this.rule=J.effectiveRule({...this.rule,jewelIndicators:this.indicators},this.indicators);if(this.phase==='danChoice')return this.danChoiceActions();const id=this.actor,h=this.hands[id],out=[],add=(label,reply)=>{if(reply.win&&(J.has(this.rule,h,'carnelian')||this.last&&J.gemsFor(this.rule,this.last.tile).some(g=>g.effect==='carnelian'))){for(const mode of ['chips','han'])out.push({label:label+(mode==='han'?'（翻数優先）':'（祝儀優先）'),reply:{...reply,jewelChoice:mode}});}else out.push({label,reply});};if(this.phase==='roundEnd'){add(this.finished?'対局結果へ':'次の局へ',{next:true});return out;}if(this.phase==='finished')return out;
    if(['react','rob','robClosed','nuki'].includes(this.phase)){
     const ron=this.canRon(id);if(ron)add('ロン',{win:true});if(ron&&this.last?.openTrap)return out;if(ron&&h.lizhi&&!this.options.house.riichiPass)return out;
-    if(!this.ronOnly&&this.phase==='react'&&!h.lizhi){const t=this.last.tile+signedDirection(this.last.from,id);for(const m of h.get_peng_mianzi(t)||[])add('ポン',{pon:m});if((this.kans<4||this.options.house.unlimitedKan)&&(this.wall.length>=3||this.options.house.unlimitedKan&&(this.wall.length===2&&this.kanReserve.length===2)))for(const m of h.get_gang_mianzi(t)||[])add('大明カン',{kan:m});}
+    if(!this.ronOnly&&this.phase==='react'&&!h.lizhi&&this.wall.length>0){const t=this.last.tile+signedDirection(this.last.from,id);for(const m of h.get_peng_mianzi(t)||[])add('ポン',{pon:m});if((this.kans<4||this.options.house.unlimitedKan)&&(this.wall.length>=3||this.options.house.unlimitedKan&&(this.wall.length===2&&this.kanReserve.length===2)))for(const m of h.get_gang_mianzi(t)||[])add('大明カン',{kan:m});}
     add('見送り',{pass:true});return out;
    }
    if(this.phase!=='turn')return out;
    const draw=h._zimo?.length===2;
    if(draw){const r=this.score(id,h,null,{preview:true});if(r){add('ツモ',{win:true});if(h.lizhi)return out;}}
    if(draw){if(this.tileConfig()){for(const t of new Set(J.rawTiles(h.toString().split(',')[0]))){const r=S.Custom.Tiles.settings(this.tileConfig(),S.normal(t));if(r.extract&&(!h.lizhi||t===h._zimo))add(E.TileChips.label(S.normal(t))+'を抜く',{nuki:t==='z4'?true:t});}}else if((!['points','bingo','dan'].includes(this.options.customSanma?.scoring)||this.options.customSanma.nuki!==false)&&h._bingpai.z[4]&&(!h.lizhi||S.normal(h._zimo)==='z4'))add('北を抜く',{nuki:true});for(const m of this.kanOptions(id))add('カン',{kan:m});}
-   const blocked=[],v=this.options.house;for(const t of h.get_dapai()||[]){if(v.northExtended&&S.normal(t)==='z4')continue;if(v.openPushYakuman&&!h.lizhi&&[0,1,2].some(other=>other!==id&&this.openRiichi[other]&&!this.furiten[other]&&!this.rivers[other].some(p=>this.waits(this.hands[other]).includes(S.normal(p)))&&this.score(other,this.hands[other],t.slice(0,2)+signedDirection(id,other),{preview:true}))){blocked.push({label:'手詰まり：'+t,reply:{discard:t}});continue;}add('打牌 '+t,{discard:t});if(draw&&!h.lizhi&&(h.menqian||J.has(this.rule,h.clone().dapai(t),'turquoise'))&&this.points[id]>=(this.danMode()?1000:v.lowPointRiichi?0:1000)&&(v.lastRiichi||this.wall.length>=3)&&this.shanten(h.clone().dapai(t))===0&&this.waits(h.clone().dapai(t)).length){const ready=h.clone().dapai(t);ready._lizhi=true;const waits=this.waits(ready);if(!waits.some(p=>S.score({hand:ready.clone().zimo(p),seat:(id-this.dealer+3)%3,rule:this.rule,indicators:this.indicators,north:this.north[id],extractedTiles:this.extractedTiles[id],pointsBefore:this.points[id],flowers:this.flowers[id],flowerRules:this.options.flowerRules,house:v,customSanma:this.options.customSanma})))continue;const forcedOpen=!v.tableRiichi&&(this.options.customSanma?.scoring!=='bingo'&&this.hands.filter(h=>h.lizhi).length===2||this.rivers[id].some(p=>waits.includes(S.normal(p)))||waits.includes(S.normal(t))),canOpen=!['points','dan'].includes(this.options.customSanma?.scoring)&&(!v.tableRiichi||this.hands.filter(h=>h.lizhi).length<2);
+   const blocked=[],v=this.options.house;for(const t of h.get_dapai()||[]){if(v.northExtended&&S.normal(t)==='z4')continue;if(v.openPushYakuman&&!h.lizhi&&[0,1,2].some(other=>other!==id&&this.openRiichi[other]&&!this.furiten[other]&&!this.rivers[other].some(p=>this.waits(this.hands[other]).includes(S.normal(p)))&&this.score(other,this.hands[other],t.slice(0,2)+signedDirection(id,other),{preview:true}))){blocked.push({label:'手詰まり：'+t,reply:{discard:t}});continue;}add('打牌 '+t,{discard:t});if(draw&&!h.lizhi&&(h.menqian||J.has(this.rule,h.clone().dapai(t),'turquoise'))&&this.points[id]>=(this.danMode()?1000:v.lowPointRiichi?0:1000)&&(v.lastRiichi||this.wall.length>=3)&&this.shanten(h.clone().dapai(t))===0&&this.waits(h.clone().dapai(t)).length){const ready=h.clone().dapai(t);ready._lizhi=true;const waits=this.waits(ready);if(!waits.some(p=>S.score({hand:ready.clone().zimo(p),seat:(id-this.dealer+3)%3,rule:this.rule,indicators:this.indicators,north:this.north[id],extractedTiles:this.extractedTiles[id],pointsBefore:this.points[id],flowers:this.flowers[id],flowerRules:this.options.flowerRules,house:v,customSanma:this.options.customSanma})))continue;const forcedOpen=!v.tableRiichi&&(this.options.customSanma?.scoring!=='bingo'&&this.hands.filter(h=>h.lizhi).length===2||this.rivers[id].some(p=>waits.includes(S.normal(p)))||waits.includes(S.normal(t))),canOpen=(this.options.customSanma?.mighty||!['points','dan'].includes(this.options.customSanma?.scoring))&&(!v.tableRiichi||this.hands.filter(h=>h.lizhi).length<2);
     if(!forcedOpen){if(!this.danMode()||this.options.customSanma.danRiichiMode==='choice')add('リーチ '+t,{discard:t,riichi:true});if(this.danMode()&&this.points[id]>=5000)add('特殊リーチ（5000点・2枚供託） '+t,{discard:t,riichi:true,danSpecial:true});if(v.shuba&&!this.shubaUsed[id]&&this.points[id]>=(v.lowPointRiichi?4000:5000))add('シュバリーチ '+t,{discard:t,riichi:true,shuba:true});}if(canOpen&&this.points[id]>=(v.lowPointRiichi?1000:v.openCost)){add('オープンリーチ '+t,{discard:t,riichi:true,open:true});if(v.shuba&&!this.shubaUsed[id]&&this.points[id]>=6000)add('オープン＋シュバ '+t,{discard:t,riichi:true,open:true,shuba:true});}}}
    if(!out.length&&blocked.length)out.push(...blocked);
    return out;
@@ -4551,7 +4613,7 @@ module.exports=function(E){
    if(reply.discard){const choices=this.actions(),discards=choices.filter(a=>a.reply.discard);const openTrap=!h.lizhi&&discards.length>0&&!choices.some(a=>a.reply.win||a.reply.kan||a.reply.nuki)&&discards.every(a=>[0,1,2].some(l=>l!==id&&this.openRiichi[l]&&!this.furiten[l]&&!this.rivers[l].some(p=>this.waits(this.hands[l]).includes(S.normal(p)))&&this.score(l,this.hands[l],a.reply.discard.slice(0,2)+signedDirection(id,l),{preview:true})));const was=h.lizhi,t=reply.discard;h.dapai(t+(reply.riichi?'*':''));if(reply.riichi){const cost=this.danMode()&&reply.danSpecial?5000:reply.shuba?(reply.open?6000:5000):reply.open?this.options.house.openCost:1000;this.danSpecial[id]=!!reply.danSpecial;if(this.danMode()&&reply.danSpecial){this.chips[id]-=2;this.danDeposits[id]+=2;this.ledger.push({label:'特殊リーチ祝儀供託',winner:id,loser:id,n:2,delta:[0,1,2].map(p=>p===id?-2:0)});}this.riichiDeposit[id]=cost;this.points[id]-=cost;this.sticks+=cost/1000;this.shuba[id]=!!reply.shuba;if(reply.shuba)this.shubaUsed[id]=true;this.ippatsu[id]=true;this.openRiichi[id]=!!reply.open;this.log.unshift(this.names[id]+'：'+(reply.danSpecial?'待ち公開・特殊':'')+(reply.shuba?'シュバ':'')+(reply.open?'オープン':'')+'リーチ');}else if(was)this.ippatsu[id]=false;if(!was&&(this.indicators.some(p=>S.dora(p)===S.normal(t))||/^[ps][0A]/.test(t)))this.discardedDora[id]=true;this.rivers[id].push(t.slice(0,2)+(reply.riichi?'*':''));this.mustDiscard=false;this.beginResponses(id,t.slice(0,2),'react',null,!!reply.riichi);this.last.openTrap=!!openTrap;}
   }
   beginResponses(from,tile,phase,kan=null,riichi=false){this.last={from,tile,kan,riichi};this.phase=phase;this.responders=[(from+1)%3,(from+2)%3];this.responses=[];this.responseIndex=0;this.ronOnly=false;this.callResponders=this.responders.slice();const winners=this.responders.filter(id=>this.canRon(id));if(winners.length){this.ronOnly=true;this.responders=winners;}}
-  commitKan(id,m,open=false){if(this.options.customSanma?.scoring==='bingo'){this.anyCalls=true;if(!open)this.hands[id].gang(m);const reserve=this.dead.splice(10,4),rinshan=reserve.shift();reserve.push(this.wall.shift());this.dead.push(...reserve);this.bingoRinshan.push(rinshan);this.kans++;R.event(this.replayRecord,'kan',{round:this.rounds,playerId:id,meld:m,open,indicators:this.indicators.slice()});this.ippatsu=[false,false,false];this.turn=id;this.draw(true);return;}this.anyCalls=true;if(!open)this.hands[id].gang(m);this.dead.push(...(this.wall.length===2&&this.kanReserve.length===2?this.kanReserve.splice(0,2):[this.wall.shift(),this.wall.shift()]));this.kans++;R.event(this.replayRecord,'kan',{round:this.rounds,playerId:id,meld:m,open,indicators:this.indicators.slice()});this.ippatsu=[false,false,false];this.turn=id;this.log.unshift(this.names[id]+'：カン');this.draw(true);}
+  commitKan(id,m,open=false){if(this.options.customSanma?.scoring==='bingo'){this.anyCalls=true;if(!open)this.hands[id].gang(m);const reserve=this.dead.splice(10,4),rinshan=reserve.shift();reserve.push(this.wall.shift());this.dead.push(...reserve);this.bingoRinshan.push(rinshan);this.kans++;R.event(this.replayRecord,'kan',{round:this.rounds,playerId:id,meld:m,open,indicators:this.indicators.slice()});this.ippatsu=[false,false,false];this.turn=id;this.draw(true);return;}this.anyCalls=true;if(!open)this.hands[id].gang(m);if(!this.options.customSanma?.noDeadWall)this.dead.push(...(this.wall.length===2&&this.kanReserve.length===2?this.kanReserve.splice(0,2):[this.wall.shift(),this.wall.shift()]));this.kans++;R.event(this.replayRecord,'kan',{round:this.rounds,playerId:id,meld:m,open,indicators:this.indicators.slice()});this.ippatsu=[false,false,false];this.turn=id;this.log.unshift(this.names[id]+'：カン');this.draw(true);}
   resolveResponses(){const wins=this.responses.filter(r=>r.reply.win).map(r=>r.id);if(wins.length){if(this.last.riichi){
     if(this.danMode()){this.chips[this.last.from]+=this.danDeposits[this.last.from];this.danDeposits[this.last.from]=0;}
     const id=this.last.from;this.points[id]+=this.riichiDeposit[id];this.sticks-=this.riichiDeposit[id]/1000;this.riichiDeposit[id]=0;
@@ -4577,7 +4639,7 @@ module.exports=function(E){
   }
   // Settle every ron's points before deciding the hand-wide chip multiplier.
   // The crossing winner is still recorded separately for the tobi award.
-  const tobiDouble=v.tobiDouble&&this.points.some(n=>this.isBust(n));
+  const tobiDouble=!this.options.customSanma?.homeRun&&v.tobiDouble&&this.points.some(n=>this.isBust(n));if(this.options.customSanma?.homeRun)this._homeRunSettlement={status:this.homeRun.slice(),busted:[0,1,2].filter(id=>this.isBust(this.points[id])&&!this.isBust(before[id]))};
   for(const {id,result,received} of settlements){
    const chipLedgerStart=this.ledger.length,canUra=!!this.hands[id].lizhi&&(this.hands[id].menqian||J.has(this.rule,this.hands[id],'turquoise'));
    result.riichi=canUra;result.extractedNorth=this.north[id];result.extractedTiles=this.extractedTiles[id].slice();result.extractedFlowers=this.flowers[id].slice();result.flowerRules={...this.options.flowerRules};result.flowerSources=S.FLOWERS.map((season,i)=>{const token='f'+(i+1),own=this.flowers[id].filter(t=>t===token).length,visible=this.indicators.filter(t=>t===token).length,ura=canUra&&v.flowerUra?this.ura.filter(t=>t===token).length:0;return {season,own,visible,ura,total:own+visible+ura};});if(result.eff[1]&&this.options.flowerRules.summer==='rank'){const base=S.payments(result.han,result.damanguan||0,0,id===this.dealer,loser===null,0,v);result.summerUpgrade={from:base.label,to:result.pay.label,levels:result.pay.tier-base.tier};}
@@ -4587,11 +4649,11 @@ module.exports=function(E){
     if(result.eff[0]&&this.options.flowerRules.spring==='tulip'&&canUra){result.springTulip=v.tableTulip?S.tableTulip({tiles:result.tiles,north:this.north[id],flowers:this.flowers[id],indicators:this.indicators.concat(canUra&&v.flowerUra?this.ura:[]),wall:this.wall}):S.alice({tiles:result.tiles,north:this.north[id],wall:this.wall,mode:'tulip',winter:result.eff[0]});result.lines.push({label:'春・リーチ和了チューリップ',amount:result.springTulip.chips});}
     award(loser,result.lines.reduce((n,l)=>n+l.amount,0),'和了祝儀');result.extraDice=[];if(v.separateDice){const reasons=[];if(result.damanguan)reasons.push('本役満・出目金');if(result.allFlowers)reasons.push('4華・出目金');if(result.fourNorth)reasons.push('4北・出目金');if(result.allStar)reasons.push('門前オールスター・出目金');if(v.instantPocchi&&result.white&&this.ippatsu[id])reasons.push('即ポッチ・出目金');for(let j=0;j<compound;j++)for(const label of reasons){const d=S.dice(this.rng);result.extraDice.push({...d,label});awardDice(d.chips,label);}}else if(result.diceEligible){result.dice={chips:0,rolls:[]};for(let j=0;j<compound;j++){const d=S.dice(this.rng);result.dice.chips+=d.chips;result.dice.rolls.push(...d.rolls);}awardDice(result.dice.chips,'サイコロチャンス');}if(result.eff[3]&&this.options.flowerRules.winter==='dice')for(let n=0;n<result.eff[3]*compound;n++){const d=S.oneDie(this.rng);result.extraDice.push({...d,label:'冬・サイコロ1個'});payChips(result.winterLoser,d.chips*factor/compound,'冬・サイコロ1個');}if(result.white&&this.ippatsu[id]&&this.options.pocchiIppatsuDice){const d=S.twoDice(this.rng);result.extraDice.push({...d,label:'ポッチ一発・サイコロ2個'});award(diceLoser,d.chips,'ポッチ一発・サイコロ2個');}}
    if(result.allPayBonus){award(null,result.allPayBonus,'4華4北・天和地和の追加祝儀');result.allPayBonusReceived=result.allPayBonus*factor*(this.shuba[id]?2:1);}
-   result.chipTransfers=this.ledger.slice(chipLedgerStart).flatMap(entry=>entry.delta.flatMap((delta,other)=>other===entry.winner||!delta?[]:[{label:entry.label,from:delta<0?other:entry.winner,to:delta<0?entry.winner:other,amount:Math.abs(delta)}]));
+   if(this._homeRunSettlement)result.homeRun={previous:this._homeRunSettlement.status.slice(),multipliers:[0,1,2].map(p=>p===id?1:Special.homeRunFactor(this._homeRunSettlement.status,id,p,this._homeRunSettlement.busted))};result.chipTransfers=this.ledger.slice(chipLedgerStart).flatMap(entry=>entry.delta.flatMap((delta,other)=>other===entry.winner||!delta?[]:[{label:entry.label,from:delta<0?other:entry.winner,to:delta<0?entry.winner:other,amount:Math.abs(delta)}]));
    wins.push({id,loser,...result,received});
   }
   const deposited=this.settleDanDeposits(winners[0]);if(deposited&&wins[0])wins[0].danChipReceipt=deposited;const busted=[];for(let id=0;id<3;id++)if(this.isBust(this.points[id])){busted.push(id);for(const winner of (this.danMode()?[0,1,2].filter(p=>p!==id):v.tableTobi?[tobiCauses.get(id)]:winners))if(winner!==undefined&&winner!==id)this.chipPay(winner,id,v.tableTobi?3:2,'トビ賞');}
-  this.repeat=winners.includes(this.dealer);this.nextHonba=this.repeat?this.honba+1:0;this.finished=this.shouldFinish(winners,busted);this.summary={openTrap:!!this.last?.openTrap,type:'win',wins,busted,pointsDelta:this.points.map((n,i)=>n-before[i]),chipsDelta:this.chips.map((n,i)=>n-beforeChips[i]),roundChips:this.chips.map((n,i)=>n-this.roundStartChips[i])};this.summary.ledger=this.ledger.slice(this.roundLedgerStart);R.event(this.replayRecord,'hule',this.summary);this.phase='roundEnd';this.log.unshift(winners.map(id=>this.names[id]).join('・')+'の和了');if(this.finished)this.finish();
+  if(this._homeRunSettlement){this.homeRun=Special.homeRunNext(this._homeRunSettlement.status,winners,[0,1,2].filter(id=>this.points[id]<before[id]));this._homeRunSettlement=null;}this.repeat=winners.includes(this.dealer);this.nextHonba=this.repeat?this.honba+1:0;this.finished=this.shouldFinish(winners,busted);this.summary={openTrap:!!this.last?.openTrap,type:'win',wins,busted,homeRun:this.options.customSanma?.homeRun?this.homeRun.slice():undefined,pointsDelta:this.points.map((n,i)=>n-before[i]),chipsDelta:this.chips.map((n,i)=>n-beforeChips[i]),roundChips:this.chips.map((n,i)=>n-this.roundStartChips[i])};this.summary.ledger=this.ledger.slice(this.roundLedgerStart);R.event(this.replayRecord,'hule',this.summary);this.phase='roundEnd';this.log.unshift(winners.map(id=>this.names[id]).join('・')+'の和了');if(this.finished)this.finish();
   }
   exportReplay(){if(!this.results)throw Error('牌譜は対局終了後に出力できます');return R.finish('sanma',this.id,this.names.map((name,id)=>({id,name,controller:this.options.participantTypes?.[id]||(id===0?'human':'cpu')})),R.rules3({...this,options:this.replayOptions}),this.replayRecord,this.results,null);}
   drawnGame(){this.settleDanDeposits();if(this.options.house.nagashi){const ids=[0,1,2].filter(id=>this.rivers[id].length&&!this.hands[id].lizhi&&!this.hands[id]._fulou.length&&this.rivers[id].every(p=>!p.endsWith('-')&&(S.normal(p)[0]==='z'||/[19]/.test(S.normal(p)[1]))));if(ids.length){const result={};for(const id of ids){const eff=S.effects(this.flowers[id],this.indicators);result[id]={river:this.rivers[id].slice(),damanguan:1,han:0,yaku:[{name:'流し役満',fanshu:'*'}],pay:S.payments(0,1,this.options.flowerRules.summer==='rank'?eff[1]:0,id===this.dealer,true,id===ids[0]?this.honba:0,this.options.house),lines:[{label:'本役満',amount:10},...(this.north[id]?[{label:'抜き北',amount:this.north[id]}]:[])],eff,tiles:S.counts(this.hands[id]),physical:this.hands[id].toString(),diceEligible:true,diceRuns:1,allFlowers:[1,2,3,4].every(n=>this.flowers[id].includes('f'+n)),fourNorth:this.north[id]===4,override:0,allPayBonus:this.options.house.stackFourSets&&this.north[id]===4&&[1,2,3,4].every(n=>this.flowers[id].includes('f'+n))?100:0};}this.win(ids,null,result);return;}}const tenpai=this.hands.map(h=>this.shanten(h)===0),n=tenpai.filter(Boolean).length,before=this.points.slice();if(n&&n<3)for(let i=0;i<3;i++)this.points[i]+=tenpai[i]?(['points','bingo','dan'].includes(this.options.customSanma?.scoring)?this.options.customSanma.notenPool:this.options.house.notenPool)/n:-(['points','bingo','dan'].includes(this.options.customSanma?.scoring)?this.options.customSanma.notenPool:this.options.house.notenPool)/(3-n);this.repeat=this.options.customSanma?.dealerRepeat==='tenpai'?tenpai[this.dealer]:true;this.nextHonba=this.honba+1;this.finished=this.options.customSanma?this.shouldFinish([],this.points.filter(n=>this.isBust(n))):this.points.some(n=>this.isBust(n));this.summary={type:'draw',tenpai,finalHands:this.hands.map(h=>h.toString()),pointsDelta:this.points.map((n,i)=>n-before[i]),roundChips:this.chips.map((n,i)=>n-this.roundStartChips[i])};this.summary.ledger=this.ledger.slice(this.roundLedgerStart);R.event(this.replayRecord,'pingju',this.summary);this.phase='roundEnd';this.log.unshift('流局・親は連荘');if(this.finished)this.finish();}
@@ -4619,7 +4681,7 @@ module.exports=function(E){
   const base=S.shanten(game.hands[id]);for(const a of options.filter(a=>a.reply.pon)){const h=game.hands[id].clone().fulou(a.reply.pon),s=S.normal(a.reply.pon);if(s[0]!=='z'||![1,5,6,7,(id-game.dealer+3)%3+1].includes(+s[1]))continue;for(const t of h.get_dapai()||[])if(S.shanten(h.clone().dapai(t))<base)return a.reply;}
   return options.find(a=>a.reply.pass)?.reply||options[0].reply;
  }
- function cpu(game,tuning=null,level=game.options.cpuLevel||'standard'){if(game.phase==='danChoice')return game.bestDanChoice();if(!tuning&&(level==='standard'||level==='expert'&&E.CpuProfiles.metadata.selected?.[game.options.house.rankOnly?'sanma-house':'sanma-general']==='baseline'))return legacyCpu(game);const cfg=tuning||E.CpuProfiles.profile(level,game.options.house.rankOnly?'sanma-house':'sanma-general'),evalCache=new Map(),winCache=new Map();const publicWaits=game.publicWaits,id=game.actor,options=game.actions();if(!options.length)return null;const win=options.find(a=>a.reply.win);if(win)return win.reply;const north=options.find(a=>a.reply.nuki);if(north)return north.reply;const discards=options.filter(a=>a.reply.discard);if(discards.length){const visible=new Map(),physical=new Map(),add=t=>{const raw=t.slice(0,2);physical.set(raw,(physical.get(raw)||0)+1);t=S.normal(t);visible.set(t,(visible.get(t)||0)+1);};J.rawTiles(game.hands[id].toString()).forEach(add);for(let l=0;l<3;l++){for(const t of game.rivers[l])if(!t.endsWith('-'))add(t);if(l!==id)for(const m of game.hands[l]._fulou)J.rawTiles(m).forEach(add);}game.indicators.filter(t=>t[0]!=='f').forEach(add);for(let l=0;l<3;l++)for(const t of game.extractedTiles?.[l]?.length?game.extractedTiles[l]:Array(game.north[l]).fill('z4'))add(t);const left=t=>game.tileConfig()&&!S.Custom.Tiles.playable(game.tileConfig(),S.normal(t))?0:Math.max(0,(game.options.customSanma?.scoring==='bingo'?(t[0]==='m'?0:['p7','s7'].includes(S.normal(t))?8:4):4)-(visible.get(S.normal(t))||0)),unseen=108-[...visible.values()].reduce((a,b)=>a+b,0);let best=discards[0],value=-Infinity;const ranked=[];
+ function cpu(game,tuning=null,level=game.options.cpuLevel||'standard'){if(game.phase==='danChoice')return game.bestDanChoice();if(game.options.customSanma?.mighty)return legacyCpu(game);if(!tuning&&(level==='standard'||level==='expert'&&E.CpuProfiles.metadata.selected?.[game.options.house.rankOnly?'sanma-house':'sanma-general']==='baseline'))return legacyCpu(game);const cfg=tuning||E.CpuProfiles.profile(level,game.options.house.rankOnly?'sanma-house':'sanma-general'),evalCache=new Map(),winCache=new Map();const publicWaits=game.publicWaits,id=game.actor,options=game.actions();if(!options.length)return null;const win=options.find(a=>a.reply.win);if(win)return win.reply;const north=options.find(a=>a.reply.nuki);if(north)return north.reply;const discards=options.filter(a=>a.reply.discard);if(discards.length){const visible=new Map(),physical=new Map(),add=t=>{const raw=t.slice(0,2);physical.set(raw,(physical.get(raw)||0)+1);t=S.normal(t);visible.set(t,(visible.get(t)||0)+1);};J.rawTiles(game.hands[id].toString()).forEach(add);for(let l=0;l<3;l++){for(const t of game.rivers[l])if(!t.endsWith('-'))add(t);if(l!==id)for(const m of game.hands[l]._fulou)J.rawTiles(m).forEach(add);}game.indicators.filter(t=>t[0]!=='f').forEach(add);for(let l=0;l<3;l++)for(const t of game.extractedTiles?.[l]?.length?game.extractedTiles[l]:Array(game.north[l]).fill('z4'))add(t);const left=t=>game.tileConfig()&&!S.Custom.Tiles.playable(game.tileConfig(),S.normal(t))?0:Math.max(0,(game.options.customSanma?.scoring==='bingo'?(t[0]==='m'?0:['p7','s7'].includes(S.normal(t))?8:4):4)-(visible.get(S.normal(t))||0)),unseen=108-[...visible.values()].reduce((a,b)=>a+b,0);let best=discards[0],value=-Infinity;const ranked=[];
    for(const a of discards){const h=game.hands[id].clone().dapai(a.reply.discard),n=game.options.customSanma?game.shanten(h):S.shanten(h),wait=game.options.customSanma&&n===0?game.waits(h):S.waits(h);let ownValue=0;let v=-n*1000+wait.reduce((n,t)=>n+left(t),0)*cfg.wait+J.rawTiles(h.toString()).reduce((n,t)=>n+(t==='p0'||t==='s0'?8:t==='pA'||t==='sA'?4:0),0)*cfg.gem+(a.reply.riichi?(level==='standard'&&!tuning?35:cfg.riichi):0);if(n===0&&(level==='expert'||tuning)){const ready=h.clone();if(a.reply.riichi)ready._lizhi=true;const key=ready.toString();let extra=evalCache.get(key);if(extra===undefined){let total=0,count=0;const ds=new Map();for(const t of wait){if(/[ps]5/.test(t)){const mixed=game.options.house.fiveSet==='mixed';for(const [token,num] of [[t,mixed?2:0],[t[0]+'A',mixed?1:2],[t[0]+'0',mixed?1:2]])ds.set(token,Math.max(0,num-(physical.get(token)||0)));}else ds.set(t,left(t));}if(ready.lizhi)for(const type of game.options.pocchiTypes){const t=S.POCCHI[type];ds.set(t,Math.max(0,1-(physical.get(t)||0)));}for(const [t,n] of ds){if(!n||ready._bingpai[S.normal(t)[0]][+S.normal(t)[1]]>=4)continue;const r=game.score(id,ready.clone().zimo(t),null,{preview:true,honba:0});if(!r)continue;const point=id===game.dealer?r.pay.child*2:r.pay.child+r.pay.dealer;let chips=r.lines.reduce((n,l)=>n+l.amount,0)+(r.diceEligible?3:0)+(game.options.flowerRules.winter==='dice'?r.eff[3]*3.5:0);if(r.white)chips*=({normal:1,reverse:-1,double:2,reverseDouble:-2})[Object.keys(S.POCCHI).find(k=>S.POCCHI[k]===r.pocchi)]||1;const delta=[0,0,0];delta[id]=point;for(let other=0;other<3;other++)if(other!==id)delta[other]=-((id===game.dealer||other!==game.dealer)?r.pay.child:r.pay.dealer);const placement=cfg.placementEV?Search.placementGain(game.points,id,delta,game.options.house.fixedUma?[20,0,-20]:[20,-10,-10],game.round):0;total+=n*Math.max(1,point+(chips*2+placement)*cfg.chipValue);count+=n;}winCache.set(key,count?total/count:0);extra=count?Math.min(cfg.readyCap,Math.log2(1+total/count)*cfg.ready):-120;evalCache.set(key,extra);}ownValue=winCache.get(key)||0;v+=extra;}if(publicWaits.some((tiles,other)=>other!==id&&tiles.includes(S.normal(a.reply.discard))))v-=1000000;if(a.reply.shuba)v+=shubaIncentive(game,id,h,wait,left,unseen);for(let l=0;l<3;l++)if(l!==id&&game.hands[l].lizhi)v-=analyzeDefense({tile:S.normal(a.reply.discard),visible,river:game.rivers[l].map(S.normal)}).score*Search.defenseFactor(cfg.tacticalDefense?Math.max(n>0?cfg.defense:cfg.defenseReady,n>0?450:120):(n>0?cfg.defense:cfg.defenseReady),{enabled:cfg.tacticalDefense,shanten:n,turn:game.rivers[id].length,remaining:game.wall.length,dealerThreat:l===game.dealer,ownValue});for(let l=0;l<3;l++)if(!game.hands[id].lizhi&&l!==id&&game.openRiichi[l]&&!game.furiten[l]&&!game.rivers[l].some(p=>S.waits(game.hands[l]).includes(S.normal(p)))&&game.score(l,game.hands[l],a.reply.discard.slice(0,2)+signedDirection(id,l),{preview:true}))v-=1000000;if(cfg.tacticalDefense&&n>0&&game.hands.some((h,l)=>l!==id&&h.lizhi))v+=n*650;ranked.push({a,v,n,h});if(v>value){value=v;best=a;}}
    if(cfg.lookaheadWeight||cfg.lookaheadValueWeight){const cache=new Map();ranked.sort((a,b)=>b.v-a.v);const ceiling=ranked[0].v;for(const r of ranked.slice(0,cfg.lookaheadValueWeight?2:3)){if(r.n!==1||r.v<ceiling-300||r.v<-100000)continue;const key=r.h.toString();if(!cache.has(key))cache.set(key,Search.forecast(r.h,{shanten:S.shanten,waits:S.waits,left,normal:S.normal,keep:h=>J.rawTiles(h.toString()).reduce((v,t)=>v+(/[ps][0A]/.test(t)?8:0),0),unseen}).value);r.v+=cache.get(key)*(cfg.lookaheadWeight||0);if(cfg.lookaheadValueWeight){const mixed=game.options.house.fiveSet==='mixed',pool=t=>{const n=S.normal(t);if(t!==n)return [{tile:t,count:Math.max(0,1-(physical.get(t)||0)),special:true}];if(/[ps]5/.test(n))return [[n,mixed?2:0],[n[0]+'0',mixed?1:2],[n[0]+'A',mixed?1:2]].map(([tile,num])=>({tile,count:Math.max(0,num-(physical.get(tile)||0)),special:tile!==n}));if(n==='z5')return [[n,4-game.options.pocchiTypes.length],...game.options.pocchiTypes.map(k=>[S.POCCHI[k],1])].map(([tile,num])=>({tile,count:Math.max(0,num-(physical.get(tile)||0)),special:tile!==n}));return [{tile:n,count:left(n),special:false}];};const reward=(ready,t)=>{const h=ready.clone(),n=S.normal(t);if(h._bingpai[n[0]][+n[1]]>=4)return 0;if(h.menqian&&game.points[id]>=1000)h._lizhi=true;h.zimo(t);const key='future:'+h.toString();if(winCache.has(key))return winCache.get(key);const v=game.score(id,h,null,{preview:true,honba:0});if(!v){winCache.set(key,0);return 0;}const points=id===game.dealer?v.pay.child*2:v.pay.child+v.pay.dealer;let chips=v.lines.reduce((s,l)=>s+l.amount,0)+(v.diceEligible?3:0)+(game.options.flowerRules.winter==='dice'?v.eff[3]*3.5:0);if(v.white)chips*=({normal:1,reverse:-1,double:2,reverseDouble:-2})[Object.keys(S.POCCHI).find(k=>S.POCCHI[k]===v.pocchi)]||1;const value=Math.max(0,points+chips*cfg.chipValue*2);winCache.set(key,value);return value;};r.v+=Search.valuedForecast(r.h,{shanten:S.shanten,waits:S.waits,left,normal:S.normal,unseen,expand:pool,score:reward,wild:r.h.menqian?game.options.pocchiTypes.map(k=>S.POCCHI[k]):[],scoreBudget:cfg.valueBudget||128}).value*cfg.lookaheadValueWeight;}}ranked.sort((a,b)=>b.v-a.v);best=ranked[0].a;}
    if(cfg.beginner){game._beginnerTurns??=[0,0,0];if(++game._beginnerTurns[id]%3===0){ranked.sort((a,b)=>b.v-a.v);const second=ranked.slice(1).find(r=>r.n<=ranked[0].n&&r.v>-100000&&r.a.reply.discard.slice(0,2)!==ranked[0].a.reply.discard.slice(0,2));if(second)return second.a.reply;}}return best.reply;
@@ -4632,6 +4694,7 @@ module.exports=function(E){
  return {...S,Game,cpu,saveResult};
 };
 
+
 },
 "offline/sanma/scoring.js":function(module,exports,require){
 'use strict';
@@ -4641,9 +4704,9 @@ module.exports=function(E){
  const POCCHI={normal:'z0',reverse:'zA',double:'zB',reverseDouble:'zC'},POCCHI_NAMES={normal:'白ポッチ',reverse:'逆ポッチ',double:'倍ポッチ',reverseDouble:'逆倍ポッチ'};
  const DEFAULT_FLOWERS={spring:'linked',summer:'rank',autumn:'dora',winter:'alice'};
  const VARIANTS={spring:['linked','fixed','tulip','off'],summer:['rank','han','off'],autumn:['dora','double','chips','off'],winter:['alice','tulip','dice','chips','off']};
- function options(extra={}){if(extra.customSanma){const c=Custom.validate(extra.customSanma),base=options({...extra,flowerCopies:extra.flowerCopies===0?1:extra.flowerCopies??1,customSanma:null,customRuleName:c.name});if(c.scoring==='dan')return {...base,customSanma:c,customRuleName:c.name,flowerCopies:0,pocchiTypes:[],flowerRules:{spring:'off',summer:'off',autumn:'off',winter:'off'},pocchiIppatsuDice:false,house:H.validate({...H.DEFAULTS,bustAtZero:true,rankOnly:true,southExtension:true,tableRiichi:true,lowPointRiichi:false,riichiPass:true,lastDice:false,pao:false,localTriplets:true,openChantaReduction:true,quadPairs:false,smallWheel:true,honbaRon:2000,fiveMangan:true})};if(c.scoring==='bingo')return {...base,customSanma:c,customRuleName:c.name,flowerCopies:1,pocchiTypes:[],flowerRules:{spring:'off',summer:'off',autumn:'off',winter:'off'},pocchiIppatsuDice:false,house:H.validate({...H.DEFAULTS,bustAtZero:c.bustAtZero,rankOnly:true,tableRiichi:false,lowPointRiichi:false,riichiPass:false,lastDice:false,pao:false,localTriplets:false})};return {...base,customSanma:c,customRuleName:c.name,house:H.validate({...base.house,bustAtZero:c.bustAtZero}),...(c.scoring==='points'?{flowerCopies:0,pocchiTypes:[],flowerRules:{spring:'off',summer:'off',autumn:'off',winter:'off'},pocchiIppatsuDice:false,house:H.validate({...H.DEFAULTS,bustAtZero:c.bustAtZero,tableRiichi:true,lowPointRiichi:false,riichiPass:true,lastDice:false,pao:false})}:{})};}if(extra.customRuleName!==undefined&&(typeof extra.customRuleName!=='string'||[...extra.customRuleName.trim()].length>40||/[\u0000-\u001f\u007f]/.test(extra.customRuleName)))throw Error('カスタムルール名は40文字以内です');if(extra.cpuLevel!==undefined)E.CpuProfiles.validate(extra.cpuLevel);const flowerRules={...DEFAULT_FLOWERS,...extra.flowerRules};for(const [k,values]of Object.entries(VARIANTS))if(!values.includes(flowerRules[k]))throw Error('華の設定が不正です');if(extra.flowerCopies!==undefined&&![1,2].includes(extra.flowerCopies))throw Error('華は4枚または8枚です');if(extra.pocchiType&&!['normal','reverse','double','reverseDouble'].includes(extra.pocchiType))throw Error('ポッチの設定が不正です');const pocchiTypes=extra.pocchiTypes??(extra.whitePocchi===false?[]:[extra.pocchiType||'normal']);if(!Array.isArray(pocchiTypes)||pocchiTypes.length>4||new Set(pocchiTypes).size!==pocchiTypes.length||pocchiTypes.some(t=>!POCCHI[t]))throw Error('ポッチは各種類1枚・合計4枚までです');return {house:H.validate(extra.house),pocchiTypes,flowerCopies:1,whitePocchi:true,pocchiType:'normal',pocchiIppatsuDice:false,...extra,house:H.validate(extra.house),flowerRules};}
+ function options(extra={}){if(extra.customSanma){const c=Custom.validate(extra.customSanma),base=options({...extra,flowerCopies:extra.flowerCopies===0?1:extra.flowerCopies??1,customSanma:null,customRuleName:c.name});if(c.scoring==='dan')return {...base,customSanma:c,customRuleName:c.name,flowerCopies:0,pocchiTypes:[],flowerRules:{spring:'off',summer:'off',autumn:'off',winter:'off'},pocchiIppatsuDice:false,house:H.validate({...H.DEFAULTS,bustAtZero:true,rankOnly:true,southExtension:true,tableRiichi:true,lowPointRiichi:false,riichiPass:true,lastDice:false,pao:false,localTriplets:true,openChantaReduction:true,quadPairs:false,smallWheel:true,honbaRon:2000,fiveMangan:true})};if(c.scoring==='bingo')return {...base,customSanma:c,customRuleName:c.name,flowerCopies:1,pocchiTypes:[],flowerRules:{spring:'off',summer:'off',autumn:'off',winter:'off'},pocchiIppatsuDice:false,house:H.validate({...H.DEFAULTS,bustAtZero:c.bustAtZero,rankOnly:true,tableRiichi:false,lowPointRiichi:false,riichiPass:false,lastDice:false,pao:false,localTriplets:false})};return {...base,customSanma:c,customRuleName:c.name,house:H.validate({...base.house,bustAtZero:c.bustAtZero}),...(c.scoring==='points'?{flowerCopies:c.flowerCopies,pocchiTypes:[],flowerRules:{spring:'off',summer:'off',autumn:'off',winter:'off'},pocchiIppatsuDice:false,house:H.validate({...H.DEFAULTS,bustAtZero:c.bustAtZero,tableRiichi:!c.mighty,lowPointRiichi:false,riichiPass:!c.mighty,lastDice:false,pao:false})}:{})};}if(extra.customRuleName!==undefined&&(typeof extra.customRuleName!=='string'||[...extra.customRuleName.trim()].length>40||/[\u0000-\u001f\u007f]/.test(extra.customRuleName)))throw Error('カスタムルール名は40文字以内です');if(extra.cpuLevel!==undefined)E.CpuProfiles.validate(extra.cpuLevel);const flowerRules={...DEFAULT_FLOWERS,...extra.flowerRules};for(const [k,values]of Object.entries(VARIANTS))if(!values.includes(flowerRules[k]))throw Error('華の設定が不正です');if(extra.flowerCopies!==undefined&&![1,2].includes(extra.flowerCopies))throw Error('華は4枚または8枚です');if(extra.pocchiType&&!['normal','reverse','double','reverseDouble'].includes(extra.pocchiType))throw Error('ポッチの設定が不正です');const pocchiTypes=extra.pocchiTypes??(extra.whitePocchi===false?[]:[extra.pocchiType||'normal']);if(!Array.isArray(pocchiTypes)||pocchiTypes.length>4||new Set(pocchiTypes).size!==pocchiTypes.length||pocchiTypes.some(t=>!POCCHI[t]))throw Error('ポッチは各種類1枚・合計4枚までです');return {house:H.validate(extra.house),pocchiTypes,flowerCopies:1,whitePocchi:true,pocchiType:'normal',pocchiIppatsuDice:false,...extra,house:H.validate(extra.house),flowerRules};}
  function rule(house={},customSanma=null){if(['points','bingo','dan'].includes(customSanma?.scoring)){const c=Custom.validate(customSanma),gemTiles={};Object.assign(gemTiles,Custom.Tiles.gems(c));if(c.redFives)for(const suit of ['p','s'])if(!Object.values(gemTiles).some(g=>g.base===suit+'5'))gemTiles[suit+'0']={id:'red-'+suit,name:'赤',base:suit+'5',han:1,effect:'fixed',chips:0};return M.rule({'配給原点':c.startPoints,'赤牌':{m:0,p:0,s:0},'カンドラ後乗せ':false,'切り上げ満貫あり':false,'数え役満あり':true,'場風牌':[1],gemTiles,sanmaDan:c.scoring==='dan',gemSelection:c.gemSelection,jewelSelectedOnly:true,jewelBonus:!!c.gemSelection.length,fullJewel:!!c.gemSelection.length,nekkyou:c.gemMode==='hard'});}const v=H.validate(house);const gemTiles={};for(const s of ['p','s'])for(const [ch,color,chips]of [['0','金',v.fiveSet==='mixed'?2:1],['A','赤',v.fiveSet==='mixed'?1:0]])gemTiles[s+ch]={id:'sanma-'+s+ch,name:color+'5'+s,base:s+'5',han:1,effect:'fixed',chips,pocchi:false};gemTiles.z0={id:'topaz',name:'白ポッチ',base:'z5',han:0,effect:'fixed',chips:0,pocchi:true};return M.rule({'カンドラ後乗せ':false,'配給原点':35000,'赤牌':{m:0,p:0,s:0},'切り上げ満貫あり':true,'役満の複合あり':v.doubleYakuman,'ダブル役満あり':false,'数え役満あり':true,'場風牌':[1],'ツモ番なしリーチあり':v.lastRiichi,'リーチ後暗槓許可レベル':2,gemTiles,gemSelection:[],jewelBonus:false,fullJewel:false});}
- function makeWall(o,rng=Math.random){if(o.customSanma?.scoring==='bingo'){const a=Bingo.wall();for(let i=a.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}if(['points','dan'].includes(o.customSanma?.scoring)){const c=Custom.validate(o.customSanma),a=[];for(const suit of ['m','p','s','z'])for(let n=1;n<=(suit==='z'?7:9);n++){const tile=suit+n;if(!Custom.Tiles.settings(c,tile).included)continue;const specials=Object.entries(rule({},c).gemTiles).filter(([t,g])=>g.base===tile).map(([t])=>t);for(let i=0;i<4;i++)a.push(specials[i]||tile);}for(let i=a.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}const v=H.validate(o.house),a=[];for(const s of ['m','p','s','z'])for(let n=1;n<=(s==='z'?7:9);n++){if(s==='m'&&n!==1&&n!==9)continue;for(let i=0;i<4;i++)a.push(s+((s==='p'||s==='s')&&n===5?(v.fiveSet==='mixed'?(i<2?'5':i===2?'A':'0'):(i<2?'0':'A')):s==='z'&&n===5&&i<o.pocchiTypes.length?POCCHI[o.pocchiTypes[i]][1]:n));}for(let f=1;f<=4;f++)for(let i=0;i<o.flowerCopies;i++)a.push('f'+f);for(let i=a.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
+ function makeWall(o,rng=Math.random){if(o.customSanma?.scoring==='bingo'){const a=Bingo.wall();for(let i=a.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}if(['points','dan'].includes(o.customSanma?.scoring)){const c=Custom.validate(o.customSanma),a=[];for(const suit of ['m','p','s','z'])for(let n=1;n<=(suit==='z'?7:9);n++){const tile=suit+n;if(!Custom.Tiles.settings(c,tile).included)continue;const specials=Object.entries(rule({},c).gemTiles).filter(([t,g])=>g.base===tile).map(([t])=>t);for(let i=0;i<4;i++)a.push(specials[i]||tile);}for(let i=a.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[a[i],a[j]]=[a[j],a[i]];}for(let f=1;f<=4;f++)for(let i=0;i<c.flowerCopies;i++){const low=(c.noDeadWall?0:4)+1;a.splice(low+Math.floor(rng()*(a.length-low+1)),0,'f'+f);}return a;}const v=H.validate(o.house),a=[];for(const s of ['m','p','s','z'])for(let n=1;n<=(s==='z'?7:9);n++){if(s==='m'&&n!==1&&n!==9)continue;for(let i=0;i<4;i++)a.push(s+((s==='p'||s==='s')&&n===5?(v.fiveSet==='mixed'?(i<2?'5':i===2?'A':'0'):(i<2?'0':'A')):s==='z'&&n===5&&i<o.pocchiTypes.length?POCCHI[o.pocchiTypes[i]][1]:n));}for(let f=1;f<=4;f++)for(let i=0;i<o.flowerCopies;i++)a.push('f'+f);for(let i=a.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
  function counts(hand){return J.rawTiles(hand.toString()).map(normal);}
  function sevenPairs(hand){if(hand._fulou.length)return false;const a=counts(hand),c={};for(const t of a)c[t]=(c[t]||0)+1;return a.length===14&&Object.values(c).every(n=>n%2===0);}
  function shanten(hand){if(hand._fulou.length)return M.Util.xiangting(hand);let pairs=0;for(const s of ['m','p','s','z'])for(let n=1;n<=(s==='z'?7:9);n++)pairs+=Math.floor((hand._bingpai[s][n]||0)/2);return Math.min(M.Util.xiangting(hand),6-pairs);}
@@ -4658,7 +4721,10 @@ module.exports=function(E){
   const split=[[1000,1000],[1000,1000],[1000,3000],[3000,5000],[4000,8000],[6000,10000],[8000,16000],[12000,20000],[15000,25000]][tier],multiple=yakuman&&Number(yakuman)>1?Math.min(2,Number(yakuman)):1;
   return {tier,base,label:['1翻','2翻','3翻','満貫','跳満','倍満','三倍満',yakuman?'役満':'数え役満','5倍満'][tier],ron:round(base*(dealer?6:4))+honba*v.honbaRon,child:(dealer?round(base*3):split[0]*multiple)+honba*1000,dealer:(dealer?round(base*3):split[1]*multiple)+honba*1000};
  }
- function score({hand,ron=null,seat=1,rule:gameRule=rule(),indicators=[],ura=[],north=0,flowers=[],flowerRules=DEFAULT_FLOWERS,ippatsu=false,rinshan=false,last=false,honba=0,qianggang=false,openRiichi=false,tianhu=0,house={},roundWind=0,discardedDora=false,openPush=false,customSanma=null,bingoWall=null}){if(customSanma?.scoring==='dan')return Dan.score(E,arguments[0],a=>score(a));if(customSanma?.scoring==='bingo')return Bingo.score(E,arguments[0]);if(customSanma?.scoring==='points')return scorePoints(arguments[0]);
+ function score({hand,ron=null,seat=1,rule:gameRule=rule(),indicators=[],ura=[],north=0,flowers=[],flowerRules=DEFAULT_FLOWERS,ippatsu=false,rinshan=false,last=false,honba=0,qianggang=false,openRiichi=false,tianhu=0,house={},roundWind=0,discardedDora=false,openPush=false,customSanma=null,bingoWall=null}){if(customSanma?.scoring==='dan')return Dan.score(E,arguments[0],a=>score(a));if(customSanma?.scoring==='bingo')return Bingo.score(E,arguments[0]);if(customSanma?.scoring==='points'){
+   if(customSanma.mighty&&!arguments[0].mightyResolved){const Special=require("offline/special-rules.js"),physical=ron?hand.clone().zimo(ron.slice(0,2)):hand;let best=null,value=-Infinity;for(const [t,h]of Special.candidates(M,J,physical,x=>Custom.Tiles.playable(customSanma,x))){let logical=h;if(ron)logical=h.clone().dapai(ron.slice(0,2));const r=scorePoints({...arguments[0],hand:logical,mightyResolved:true});if(!r)continue;const v=(ron?r.pay.ron:seat===0?r.pay.child*2:r.pay.child+r.pay.dealer)*10000+r.lines.reduce((n,l)=>n+l.amount,0);if(v>value){value=v;best={...r,mightyAs:t,physical:physical.toString()};}}return best;}
+   return scorePoints(arguments[0]);
+  }
   // Hidden indicators affect a hand only after a closed riichi win.
   ura=hand.lizhi&&hand.menqian?ura:[];
   const v=H.validate(house);if(!arguments[0].rule)gameRule={...rule(v),'場風牌':[roundWind+1]};
@@ -4709,10 +4775,11 @@ module.exports=function(E){
  return {H,Custom,Bingo,Dan,tableTulip,FLOWERS,POCCHI,POCCHI_NAMES,DEFAULT_FLOWERS,VARIANTS,options,rule,makeWall,normal,counts,shanten,waits,sevenPairs,springDelta,effects,payments,score,alice,dice,oneDie,twoDice,dora};
 };
 
+
 },
 "offline/sanma/custom.js":function(module,exports,require){
 'use strict';
-const TileChips=require("offline/tile-chips.js"),Tiles=require("offline/sanma/custom-tiles.js");
+const TileChips=require("offline/tile-chips.js"),Tiles=require("offline/sanma/custom-tiles.js"),Special=require("offline/special-rules.js");
 const integer=(n,min,max,label)=>{if(!Number.isSafeInteger(n)||n<min||n>max)throw Error(label+'は'+min+'〜'+max+'の整数です');return n;};
 function validate(value){
  if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1)throw Error('カスタム三麻の形式が不正です');
@@ -4729,16 +4796,18 @@ function validate(value){
  const uma=value.uma??[20,0,-20];if(!Array.isArray(uma)||uma.length!==3||uma.some(n=>!Number.isSafeInteger(n)||Math.abs(n)>1000)||uma.reduce((a,b)=>a+b)!==0)throw Error('ウマは3人分・合計0の整数です');
  if(scoring==='bingo'&&value.tileChips?.some(r=>r.tile?.[0]==='m'))throw Error('スーパービンゴに萬子はありません');
  if(value.danRiichiMode!==undefined&&!['choice','all'].includes(value.danRiichiMode)||value.danExtractTiming!==undefined&&!['win','instant'].includes(value.danExtractTiming))throw Error('黒船風ルールの追加設定が不正です');const tileRules=Tiles.tileRules(value.tileRules,value.nuki??true),specialTiles=Tiles.specials(value.specialTiles),gemSelection=Tiles.selection(value.gemSelection),gemMode=value.gemMode??'normal';if(!['normal','hard'].includes(gemMode))throw Error('宝石モードが不正です');if(scoring==='points'&&gemSelection.some(id=>!Tiles.settings({tileRules},require("offline/jewels.js").BY_ID[id].base).included))throw Error('山にない牌の宝石は設定できません');
- return {version:1,name,tileRules,specialTiles,gemSelection,gemMode,danRiichiMode:value.danRiichiMode==='all'?'all':'choice',danInitialIndicators:integer(value.danInitialIndicators??1,1,2,'開始ドラ表示枚数'),danExtractTiming:value.danExtractTiming==='instant'?'instant':'win',tileChips:TileChips.validate(value.tileChips,{sanma:true}),scoring,settlement,chipPoint,length,startPoints,returnPoints,uma:uma.slice(),tsumo,dealerRepeat,redFives:scoring==='bingo'?true:value.redFives??true,nuki:scoring==='bingo'?false:value.nuki??true,bustAtZero:value.bustAtZero??false,agariYame:value.agariYame??true,honbaRon:integer(value.honbaRon??300,0,10000,'ロン本場'),honbaEach:integer(value.honbaEach??100,0,10000,'ツモ本場'),notenPool:integer(value.notenPool??(scoring==='bingo'?2000:3000),0,12000,'ノーテン罰符')};
+ const mighty=Special.flag(value,'mighty'),noDeadWall=Special.flag(value,'noDeadWall'),homeRun=Special.flag(value,'homeRun'),flowerCopies=Special.flowers(value.flowerCopies);if(mighty&&scoring!=='points')throw Error('万能牌12枚は点数三麻で使用してください');if(noDeadWall&&['bingo','dan','goto'].includes(scoring))throw Error('王牌なしは点数三麻で使用してください');if(mighty&&gemSelection.some(id=>require("offline/jewels.js").BY_ID[id].pocchi)||mighty&&specialTiles.some(t=>t.pocchi))throw Error('少牌の万能牌とポッチは併用できません');if(flowerCopies&&scoring!=='points')throw Error('花牌の枚数指定は点数三麻で使用してください');return {version:1,name,mighty,noDeadWall,homeRun,flowerCopies,tileRules,specialTiles,gemSelection,gemMode,danRiichiMode:value.danRiichiMode==='all'?'all':'choice',danInitialIndicators:integer(value.danInitialIndicators??1,1,2,'開始ドラ表示枚数'),danExtractTiming:value.danExtractTiming==='instant'?'instant':'win',tileChips:TileChips.validate(value.tileChips,{sanma:true}),scoring,settlement,chipPoint,length,startPoints,returnPoints,uma:uma.slice(),tsumo,dealerRepeat,redFives:scoring==='bingo'?true:value.redFives??true,nuki:scoring==='bingo'?false:value.nuki??true,bustAtZero:value.bustAtZero??false,agariYame:value.agariYame??true,honbaRon:integer(value.honbaRon??300,0,10000,'ロン本場'),honbaEach:integer(value.honbaEach??100,0,10000,'ツモ本場'),notenPool:integer(value.notenPool??(scoring==='bingo'?2000:3000),0,12000,'ノーテン罰符')};
 }
+function mighty(){return validate({version:1,name:'少牌マイティ風・基本',mighty:true,noDeadWall:true,length:'south',startPoints:30000,returnPoints:30000,redFives:false,nuki:false,tsumo:'split',honbaRon:200,honbaEach:100,notenPool:3000});}
 function defaults(name='点数三麻・東風'){return validate({version:1,name});}
 function finish(points,order,value,chips=[0,0,0]){
  const c=validate(value),oka=(c.returnPoints-c.startPoints)*3/1000;
  return order.map((id,index)=>({id,rank:index+1,points:points[id],score:c.scoring==='points'?Math.round(((c.settlement==='rank'?0:(points[id]-c.returnPoints)/1000+(index===0?oka:0))+c.uma[index])*1000)/1000:0,rankChips:c.scoring==='points'?((c.settlement==='rank'?0:(points[id]-c.returnPoints)/1000+(index===0?oka:0))+c.uma[index])/c.chipPoint:undefined,chipPoint:c.chipPoint,settlement:c.settlement,bonusChips:chips[id]}));
 }
 const bingo=(name='スーパービンゴ')=>validate({version:1,name,scoring:'bingo',length:'east',startPoints:30000,returnPoints:30000,notenPool:2000,nuki:false,agariYame:true});
-function describe(value){const c=validate(value),lines=[c.name+' ／ '+(c.length==='south'?'東南戦':'東風戦')+' ／ '+c.startPoints+'点開始'];if(c.scoring==='dan')lines.push('黒船風ルール：北は全員共通の役牌（刻子・槓子で1翻）。東3局トップ40000点以上で終了、未満で南入。南場は40000点到達で終了。親は連荘を放棄できます。',(c.danRiichiMode==='choice'?'通常リーチは1000点。':'')+'特殊リーチ：待ち牌を全員に公開。5000点・祝儀2枚供託。和了時は表・裏各2枚追加。流局時は各相手に1枚、点棒は供託継続。','開始表示は表・裏各'+c.danInitialIndicators+'枚。0点でトビ、2枚オール払い。ロン1本場2000点・ツモ各1000点。','抜き5萬の色祝儀：'+(c.danExtractTiming==='instant'?'抜いた場で各家から受取。':'和了時に合算。')+'色牌は赤1・金2・プラチナ3枚、各1翻。色表示はドラ先へ色を引継ぎ。白ポッチ表示で白が万能化、裏ポッチは好きな通常ドラ・倍ポッチなら色も選択。','三風2翻・三連刻2翻・小車輪6翻。大車輪・萬子混一色・四連刻は役満。チャンタ4翻/鳴き2翻、純チャン6翻/鳴き4翻。','数え役満13翻、16翻以上5倍満。順位+10/0/−10、2着4万点未満はトップへ3枚、8万点以上トップは追加2枚オール。');else if(c.scoring==='points')lines.push((c.settlement==='rank'?'完全順位制（持ち点差なし）':c.returnPoints+'点返し・オカはトップへ加算')+' ／ ウマ '+c.uma.join('/'),'1000点＝1pt、祝儀1枚＝'+c.chipPoint+'pt。精算ptをチップに換算し祝儀収支と合算。');else if(c.scoring==='bingo')lines.push('スーパービンゴ：萬子なし・7筒7索各8枚・赤5各2枚・華4枚。七士無双／オールセブン。確変チューリップ・16Rを採用。');else lines.push('五等サンマを調整');if(['points','dan'].includes(c.scoring)){lines.push(...c.tileRules.map(r=>TileChips.label(r.tile)+'：'+(!r.included?'不使用':(r.hand?'手牌可':'手牌不可')+'・'+(r.extract?'抜き可':'抜き不可')+'・手牌ドラ'+(r.handDora?1:0)+'翻／抜きドラ'+(r.nukiDora?1:0)+'翻')));lines.push('宝石：'+(c.gemSelection.map(id=>require("offline/jewels.js").BY_ID[id].name).join('・')||'なし')+'（'+(c.gemMode==='hard'?'ハードモード':'通常')+'）','特殊牌：'+(c.specialTiles.map(t=>t.name+' '+t.han+'翻/'+t.chips+'枚').join('・')||'なし'));}lines.push('牌別祝儀：'+TileChips.summary(c.tileChips));return lines;}
-module.exports={validate,defaults,finish,bingo,Tiles,describe,dan:()=>require("offline/sanma/dan.js").profile()};
+function describe(value){const c=validate(value),lines=[c.name+' ／ '+(c.length==='south'?'東南戦':'東風戦')+' ／ '+c.startPoints+'点開始'];if(c.scoring==='dan')lines.push('黒船風ルール：北は全員共通の役牌（刻子・槓子で1翻）。東3局トップ40000点以上で終了、未満で南入。南場は40000点到達で終了。親は連荘を放棄できます。',(c.danRiichiMode==='choice'?'通常リーチは1000点。':'')+'特殊リーチ：待ち牌を全員に公開。5000点・祝儀2枚供託。和了時は表・裏各2枚追加。流局時は各相手に1枚、点棒は供託継続。','開始表示は表・裏各'+c.danInitialIndicators+'枚。0点でトビ、2枚オール払い。ロン1本場2000点・ツモ各1000点。','抜き5萬の色祝儀：'+(c.danExtractTiming==='instant'?'抜いた場で各家から受取。':'和了時に合算。')+'色牌は赤1・金2・プラチナ3枚、各1翻。色表示はドラ先へ色を引継ぎ。白ポッチ表示で白が万能化、裏ポッチは好きな通常ドラ・倍ポッチなら色も選択。','三風2翻・三連刻2翻・小車輪6翻。大車輪・萬子混一色・四連刻は役満。チャンタ4翻/鳴き2翻、純チャン6翻/鳴き4翻。','数え役満13翻、16翻以上5倍満。順位+10/0/−10、2着4万点未満はトップへ3枚、8万点以上トップは追加2枚オール。');else if(c.scoring==='points')lines.push((c.settlement==='rank'?'完全順位制（持ち点差なし）':c.returnPoints+'点返し・オカはトップへ加算')+' ／ ウマ '+c.uma.join('/'),'1000点＝1pt、祝儀1枚＝'+c.chipPoint+'pt。精算ptをチップに換算し祝儀収支と合算。');else if(c.scoring==='bingo')lines.push('スーパービンゴ：萬子なし・7筒7索各8枚・赤5各2枚・華4枚。七士無双／オールセブン。確変チューリップ・16Rを採用。');else lines.push('五等サンマを調整');if(['points','dan'].includes(c.scoring)){lines.push(...c.tileRules.map(r=>TileChips.label(r.tile)+'：'+(!r.included?'不使用':(r.hand?'手牌可':'手牌不可')+'・'+(r.extract?'抜き可':'抜き不可')+'・手牌ドラ'+(r.handDora?1:0)+'翻／抜きドラ'+(r.nukiDora?1:0)+'翻')));lines.push('宝石：'+(c.gemSelection.map(id=>require("offline/jewels.js").BY_ID[id].name).join('・')||'なし')+'（'+(c.gemMode==='hard'?'ハードモード':'通常')+'）','特殊牌：'+(c.specialTiles.map(t=>t.name+' '+t.han+'翻/'+t.chips+'枚').join('・')||'なし'));}if(c.homeRun)lines.push('満塁ホームラン：和了祝儀が状態により変化');if(c.mighty)lines.push('12枚＋仮想万能牌（基本版）');if(c.noDeadWall)lines.push('ツモり切り・表示ドラなし');if(c.flowerCopies)lines.push('花牌 '+c.flowerCopies*4+'枚（抜き1翻・1枚）');lines.push('牌別祝儀：'+TileChips.summary(c.tileChips));return lines;}
+module.exports={validate,defaults,finish,bingo,mighty,Tiles,describe,dan:()=>require("offline/sanma/dan.js").profile()};
+
 
 },
 "offline/sanma/custom-tiles.js":function(module,exports,require){
@@ -4757,6 +4826,7 @@ function gems(c){const out={};for(const t of c.specialTiles||[])out[token(t)]={.
 function selection(ids=[]){J.configure(ids);return ids.slice();}
 function nextDora(c,t){const M=require("vendor/majiang-core/lib/shoupai.js"),normal=M.normal_pai(t).slice(0,2),s=normal[0];if(s==='m'){const list=BASES.filter(t=>t[0]==='m'&&settings(c,t).included);if(!list.length)return null;const i=list.indexOf(normal);return list[(i+1)%list.length];}if(s==='z'&&+normal[1]<=4){const list=['z1','z2','z3','z4'].filter(t=>settings(c,t).included);return list[(list.indexOf(normal)+1)%list.length];}return require("vendor/majiang-core/lib/shan.js").zhenbaopai(normal);}
 module.exports={BASES,tileRules,settings,playable,specials,token,gems,selection,nextDora};
+
 
 },
 "offline/sanma/dan.js":function(module,exports,require){
@@ -4858,6 +4928,7 @@ function score(E,args,baseScore){
 }
 module.exports={...module.exports,profile,descriptor,hiddenOptions,score};
 
+
 },
 "offline/sanma/points.js":function(module,exports,require){
 'use strict';
@@ -4871,26 +4942,27 @@ module.exports=function(E){
  const {M,J}=E,C=require("offline/sanma/custom.js"),T=C.Tiles,normal=t=>M.Shoupai.normal_pai(t).slice(0,2);
  const before=t=>{const s=t[0],n=+t[1];return s+(s!=='z'?(n===1?9:n-1):n<=4?(n===1?4:n-1):(n===5?7:n-1));};
  function score(args){
-  const {hand,ron=null,seat=1,rule:baseRule,indicators=[],ura=[],north=0,extractedTiles=null,ippatsu=false,rinshan=false,last=false,honba=0,qianggang=false,tianhu=0,roundWind=0,customSanma,pocchiPhysical=null,pointsBefore=0,jewelChoice}=args,c=C.validate(customSanma),rule=J.effectiveRule({...baseRule,jewelIndicators:indicators},indicators,hand.lizhi?ura:[]);
+  const {hand,ron=null,seat=1,rule:baseRule,indicators=[],ura=[],north=0,extractedTiles=null,flowers=[],ippatsu=false,rinshan=false,last=false,honba=0,qianggang=false,tianhu=0,roundWind=0,customSanma,pocchiPhysical=null,pointsBefore=0,jewelChoice}=args,c=C.validate(customSanma),rule=J.effectiveRule({...baseRule,jewelIndicators:indicators},indicators,hand.lizhi?ura:[]);
   if(!ron&&!pocchiPhysical&&J.wildcard(rule,hand)){
    const base=hand.clone().dapai(hand._zimo);let best=null,bestValue=-Infinity;
    for(const suit of ['m','p','s','z'])for(let n=1;n<=(suit==='z'?7:9);n++){const tile=suit+n;if(!T.playable(c,tile)||base._bingpai[suit][n]>=4)continue;const r=score({...args,hand:base.clone().zimo(tile),pocchiPhysical:hand});if(!r)continue;const v=(ron?r.pay.ron:seat===0?r.pay.child*2:r.pay.child+r.pay.dealer)*10000+r.lines.reduce((n,l)=>n+l.amount,0)*(r.chipMultiplier||1);if(v>bestValue){best={...r,white:true,pocchi:hand._zimo,pocchiAs:tile,pocchiName:J.gemsFor(rule,hand._zimo).map(g=>g.name).join('＋'),chipMultiplier:(r.chipMultiplier||1)*(rule.gemTiles?.[hand._zimo]?.pocchiType==='double'?2:1)};bestValue=v;}}return best;
   }
   const logical=ron?hand.clone().zimo(ron.slice(0,2)):hand,physical=pocchiPhysical||logical,raw=J.rawTiles(physical.toString()),tiles=raw.map(normal),logicalTiles=J.rawTiles(logical.toString()).map(normal);
   if(logicalTiles.some(t=>!T.playable(c,t)))return null;
-  const hidden=hand.lizhi&&(hand.menqian||J.has(rule,hand,'turquoise'))?ura:[],visible=indicators.map(t=>T.nextDora(c,t)).filter(Boolean).map(before),hiddenMapped=hidden.map(t=>T.nextDora(c,t)).filter(Boolean).map(before);
+  const hidden=hand.lizhi&&(hand.menqian||J.has(rule,hand,'turquoise'))?ura:[],visible=indicators.filter(t=>t?.[0]!=='f').map(t=>T.nextDora(c,t)).filter(Boolean).map(before),hiddenMapped=hidden.filter(t=>t?.[0]!=='f').map(t=>T.nextDora(c,t)).filter(Boolean).map(before);
   const r=M.Util.hule(hand,ron,M.Util.hule_param({rule,menfeng:seat,zhuangfeng:roundWind,lizhi:hand.lizhi?1:0,yifa:ippatsu,lingshang:rinshan,qianggang,tianhu,haidi:last&&!rinshan?(ron?2:1):0,baopai:visible,fubaopai:hiddenMapped,jewelIndicators:indicators,jewelChoice,pocchi:pocchiPhysical?physical._zimo:undefined}));
   if(!r?.hupai?.length)return null;
-  const yaku=r.hupai.map(y=>({...y})),extracted=extractedTiles?.length?extractedTiles:Array(north).fill('z4'),all=indicators.concat(hidden),nuki=extracted.reduce((sum,t)=>sum+(T.settings(c,normal(t)).nukiDora?1:0)+all.filter(i=>T.nextDora(c,i)===normal(t)).length+(rule.gemTiles?.[t]?.han||0),0),fixed=logicalTiles.filter(t=>T.settings(c,t).handDora).length;
-  let han=r.fanshu||0;if(!r.damanguan){if(nuki){han+=nuki;yaku.push({name:'抜きドラ',fanshu:nuki});}if(fixed){han+=fixed;yaku.push({name:'設定ドラ',fanshu:fixed});}}
+  const yaku=r.hupai.map(y=>({...y})),extracted=extractedTiles?.length?extractedTiles:Array(north).fill('z4'),all=indicators.concat(hidden),nuki=extracted.reduce((sum,t)=>sum+(T.settings(c,normal(t)).nukiDora?1:0)+all.filter(i=>i?.[0]!=='f'&&T.nextDora(c,i)===normal(t)).length+(rule.gemTiles?.[t]?.han||0),0),fixed=logicalTiles.filter(t=>T.settings(c,t).handDora).length;
+  let han=r.fanshu||0;if(!r.damanguan){if(flowers.length){han+=flowers.length;yaku.push({name:'花牌',fanshu:flowers.length});}if(nuki){han+=nuki;yaku.push({name:'抜きドラ',fanshu:nuki});}if(fixed){han+=fixed;yaku.push({name:'設定ドラ',fanshu:fixed});}}
   const pearls=J.owned(rule,physical).filter(g=>g.effect==='pearl').length,pearlExtra=(nuki+fixed)*(2**pearls-1);if(pearlExtra&&!r.damanguan){han+=pearlExtra;yaku.push({name:'パール追加翻数倍',fanshu:pearlExtra});}
-  const lines=require("offline/tile-chips.js").breakdown(c.tileChips,tiles.concat(extracted.map(normal)));let chipMultiplier=1;
+  const lines=require("offline/tile-chips.js").breakdown(c.tileChips,tiles.concat(extracted.map(normal)));let chipMultiplier=1;if(flowers.length)lines.push({label:'花牌',amount:flowers.length});
   if(c.gemSelection.length||c.specialTiles.length){const h={...r,hupai:yaku,fanshu:han,shoupai:physical.toString(),baojia:ron?0:null,indicators,fubaopai:hidden,garnetUra:hidden,winningTile:normal(ron||hand._zimo),pocchiAs:pocchiPhysical?normal(hand._zimo):undefined};const b=J.bonusBreakdown(h,pointsBefore,null,rule);lines.push(...b.lines);chipMultiplier=b.multiplier;for(const t of extracted){const g=rule.gemTiles?.[t];if(g?.chips)lines.push({label:g.name+'（抜き牌）',amount:g.chips});}}
   return {...r,han,fanshu:r.damanguan?undefined:han,hupai:yaku,yaku,pay:payments(han,r.fu,r.damanguan,seat,honba,c),lines,chipMultiplier,eff:[0,0,0,0],tiles,physical:physical.toString(),white:!!pocchiPhysical,diceEligible:false,allFlowers:false,fourNorth:false,allStar:false,override:0,allPayBonus:0,extractedTiles:extracted.slice()};
  }
  return score;
 };
 module.exports.payments=payments;
+
 
 },
 "offline/sanma/super-bingo.js":function(module,exports,require){
@@ -4972,6 +5044,7 @@ function score(E,args){
 }
 module.exports={...module.exports,pairs,tulip,score,counts,normal};
 
+
 },
 "offline/rule-exchange.js":function(module,exports,require){
 'use strict';
@@ -5002,6 +5075,7 @@ module.exports=E=>{
  }
  return {SCHEMA,MAX,create,normalize,json,code,parse,route,link,name,rename,availableName,summary};
 };
+
 
 },
 "online/rooms.js":function(module,exports,require){
@@ -5054,11 +5128,13 @@ class Rooms {
 }
 module.exports={Rooms};
 
+
 },
 "online/crypto.js":function(module,exports,require){
 'use strict';
 // Web Crypto is available in modern Node and in HTTPS browser contexts.
 module.exports={randomUUID:()=>globalThis.crypto.randomUUID(),randomBytes:n=>{const bytes=globalThis.crypto.getRandomValues(new Uint8Array(n));return {toString:format=>{if(format!=='hex')throw Error('Unsupported encoding');return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');}};}};
+
 
 },
 "offline/room-chips.js":function(module,exports,require){
@@ -5075,6 +5151,7 @@ function settle(room,matchId,rows){
 function view(room,count){return {completedMatches:room.chipMatchIds?.size||0,totals:Array.from({length:count},(_,i)=>room.chipTotals?.[i]||0)};}
 module.exports={settle,view};
 
+
 },
 "online/invitations.js":function(module,exports,require){
 'use strict';
@@ -5090,6 +5167,7 @@ function validate(r,token){
  if(typeof token!=='string'||!/^[a-f0-9]{64}$/.test(token)||!r.invitation||r.invitation.expiresAt<=Date.now()||token!==r.invitation.token)throw Error('招待URLが無効か期限切れです。オーナーに再発行を依頼してください');
 }
 module.exports={issue,validate};
+
 
 },
 "online/table-rooms.js":function(module,exports,require){
@@ -5122,12 +5200,13 @@ class TableRooms{
  }
  schedule(r){clearTimeout(r.timer);if(r.kind!=='sanma'||r.phase!=='playing'||r.game.phase==='roundEnd')return;const g=r.game,m=r.members[g.actor];r.timer=setTimeout(()=>{if(r.phase!=='playing')return;try{const choices=g.actions(),reply=m?(choices.find(a=>a.reply.win)?.reply||choices.find(a=>a.reply.pass)?.reply||E.Sanma.cpu(g)):E.Sanma.cpu(g);if(!reply)return;g.act(reply);if(g.phase==='finished'){r.phase='finished';this.settleChips(r);}this.touch(r);this.schedule(r);}catch(e){r.error='進行を停止しました：'+e.message;this.touch(r);}},m?this.turnMs:this.cpuMs);r.timer.unref?.();}
  settleChips(r){const rows=r.kind==='sanma'?r.game.results:r.game.state.scores.map((n,id)=>({id,rankChips:0,bonusChips:n-r.game.settings.initial}));RoomChips.settle(r,r.matchId,rows);}
- view(r,m){const base={roomChips:RoomChips.view(r,r.kind==='sanma'?3:r.members.length),room:r.code,kind:r.kind,host:r.host,self:m.id,phase:r.phase,revision:r.revision,matchId:r.matchId,settings:r.settings,members:r.members.map(x=>({id:x.id,name:x.name,ready:x.ready})),error:r.error||null,acks:[...r.acks]};if(!r.game)return base;if(r.kind==='chinchiro')return {...base,state:r.game.snapshot(),lastRoll:r.lastRoll};const g=r.game;return {...base,state:{names:g.names,phase:g.phase,actor:g.actor,dealer:g.dealer,round:g.round,honba:g.honba,sticks:g.sticks,remaining:g.wall.length,points:g.points,chips:g.chips,shuba:g.shuba.slice(),shubaUsed:g.shubaUsed.slice(),indicators:g.indicators,danDeposits:g.danDeposits,danSpecial:g.danSpecial,publicWaits:g.publicWaits,danChoice:g.phase==='danChoice'?g.danChoiceQueue[0]:null,dealerMayPass:g.danMode()&&g.repeat&&!g.finished,north:g.north,extractedTiles:g.extractedTiles,flowers:g.flowers,rivers:g.rivers,hands:g.hands.map((h,id)=>({text:id===m.id||g.openRiichi[id]?h.toString():null,count:E.J.rawTiles(h.toString().split(',')[0]).length,melds:h._fulou,riichi:!!h.lizhi,open:!!g.openRiichi[id]})),options:g.actor===m.id&&!['roundEnd','finished'].includes(g.phase)?g.actions():[],roundResult:g.phase==='roundEnd'||g.phase==='finished'?g.summary:null,results:g.results||null,log:g.log.slice(0,30)}};}
+ view(r,m){const base={roomChips:RoomChips.view(r,r.kind==='sanma'?3:r.members.length),room:r.code,kind:r.kind,host:r.host,self:m.id,phase:r.phase,revision:r.revision,matchId:r.matchId,settings:r.settings,members:r.members.map(x=>({id:x.id,name:x.name,ready:x.ready})),error:r.error||null,acks:[...r.acks]};if(!r.game)return base;if(r.kind==='chinchiro')return {...base,state:r.game.snapshot(),lastRoll:r.lastRoll};const g=r.game;return {...base,state:{names:g.names,phase:g.phase,actor:g.actor,dealer:g.dealer,round:g.round,honba:g.honba,sticks:g.sticks,remaining:g.wall.length,points:g.points,chips:g.chips,homeRun:g.options.customSanma?.homeRun?g.homeRun:null,shuba:g.shuba.slice(),shubaUsed:g.shubaUsed.slice(),indicators:g.indicators,danDeposits:g.danDeposits,danSpecial:g.danSpecial,publicWaits:g.publicWaits,danChoice:g.phase==='danChoice'?g.danChoiceQueue[0]:null,dealerMayPass:g.danMode()&&g.repeat&&!g.finished,north:g.north,extractedTiles:g.extractedTiles,flowers:g.flowers,rivers:g.rivers,hands:g.hands.map((h,id)=>({text:id===m.id||g.openRiichi[id]?h.toString():null,drawn:id===m.id||g.openRiichi[id]?h._zimo:null,count:E.J.rawTiles(h.toString().split(',')[0]).length,melds:h._fulou,riichi:!!h.lizhi,open:!!g.openRiichi[id]})),options:g.actor===m.id&&!['roundEnd','finished'].includes(g.phase)?g.actions():[],roundResult:g.phase==='roundEnd'||g.phase==='finished'?g.summary:null,results:g.results||null,log:g.log.slice(0,30)}};}
  events(r,m,after){if(!Number.isSafeInteger(after)||after<0||after>r.revision)throw Error('受信位置が不正です');return {head:r.revision,events:after<r.revision?[{seq:r.revision,type:'snapshot',data:copy(this.view(r,m))}]:[],pending:null};}
  expire(){for(const [id,r]of this.rooms)if(Date.now()-r.touched>this.idleMs){clearTimeout(r.timer);for(const m of r.members)for(const f of m.waiters)f();this.rooms.delete(id);}}
  close(){for(const r of this.rooms.values()){clearTimeout(r.timer);for(const m of r.members)for(const f of m.waiters)f();}this.rooms.clear();}
 }
 module.exports={TableRooms};
+
 
 },
 "public/offline/chinchiro-core.js":function(module,exports,require){
@@ -5164,5 +5243,6 @@ module.exports={TableRooms};
  }
  return {evaluate,hint,compare,config,Game};
 });
+
 
 }};const cache={};function require(id){if(cache[id])return cache[id].exports;const m=cache[id]={exports:{}};modules[id](m,m.exports,require);return m.exports;}globalThis.JewelOffline=require("offline/engine.js");globalThis.JewelRooms=require("online/rooms.js");globalThis.JewelTables=require("online/table-rooms.js");})();
