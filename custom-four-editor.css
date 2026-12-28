@@ -70,3 +70,6 @@
   #table .center .score>span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #table .center .score>b{white-space:nowrap;line-height:1.1;font-size:clamp(10px,2.65vw,14px)}
 }
+
+.four-flower-effects{display:grid;gap:8px;border:1px solid #425b78;border-radius:8px;margin:8px 0;padding:10px;min-width:0}.four-flower-effects[hidden]{display:none!important}.four-flower-effects legend{color:#a9c8e9;font-size:13px}.four-flower-effects .rule-field{min-width:0}.four-flower-effects select{max-width:100%;min-width:0}
+.home-run-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:4px 0 7px}.home-run-strip[hidden]{display:none!important}.home-run-card{display:flex;flex-direction:column;gap:2px;min-width:0;text-align:center;padding:4px 2px;border:1px solid #526a88;border-radius:6px;background:#172b46;color:#c7d8ea}.home-run-card small{font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.home-run-card strong{font-size:12px;font-weight:700}.home-run-hot{color:#fff1b5;border-color:#c3933d;background:#5b3f17}.home-run-loaded{color:#aedef1;border-color:#447d98;background:#193c51}

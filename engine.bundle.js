@@ -1,6 +1,7 @@
 /* Includes majiang-core, MIT. See THIRD_PARTY_NOTICES.md */
 (function(){const modules={"offline/engine.js":function(module,exports,require){
 'use strict';
+const Flowers=require("offline/four-flowers.js");
 const CpuProfiles=require("offline/cpu-profiles.js");
 const ReactionGate=require("offline/reaction-gate.js");
 const M = require("vendor/majiang-core/lib/index.js");
@@ -105,7 +106,7 @@ class Game extends M.Game {
  }
  reply(id,reply){const p=this._players[id];if(!this._reply[id]&&p?.model?.shoupai?.[p._menfeng]&&p.message){const legal=p._decisionOptions||actions(p,p.message);if(legal.length)Replay.decision(this.replayRecord,id,p.controller||'unknown',reply,legal,{...Replay.fourView(p),chips:this.chips.slice()});}return super.reply(id,reply);}
  exportReplay(id='four-'+this.replayRecord.startedAt){if(!this._paipu.rank?.length)throw Error('牌譜は対局終了後に出力できます');return Replay.finish('four',id,this._model.player.map((name,id)=>({id,name,controller:this._players[id].controller||'unknown'})),this.replayRules,this.replayRecord,settle(this._paipu),this._paipu);}
- qipai(shan){this._dealerPass=false;this._dealerChoiceOffered=false;this._homeRunStart=this.homeRun.slice();this._openTrap=false;this._trapTargets=[];return super.qipai(shan);}
+ qipai(shan){this._flowerPaid=[[],[],[],[]];this._dealerPass=false;this._dealerChoiceOffered=false;this._homeRunStart=this.homeRun.slice();this._openTrap=false;this._trapTargets=[];return super.qipai(shan);}
  dapai(tile){
   const m=this.model,view={...m,openRiichi:this._openRiichi},legal=this.get_dapai(),targets=t=>openTargets(view,this._rule,m.lunban,t,l=>this._neng_rong[l]);
   this._openTrap=!m.shoupai[m.lunban].lizhi&&!!legal?.length&&!this.allow_hule()&&!this.get_gang_mianzi()?.length&&legal.every(t=>targets(t).length>0);
@@ -128,6 +129,8 @@ class Game extends M.Game {
 if(!['hule','jieju'].includes(type)&&this._openRiichi?.some(Boolean)){const exposed={};for(let l=0;l<4;l++)if(this._openRiichi[l])exposed[l]=this.model.shoupai[l].toString();for(const m of msg)m.openHands=exposed;}return super.call_players(type,msg,timeout);}
  add_paipu(msg) {
   if(msg.pingju)msg.pingju.finalHands=this.model.shoupai.map(h=>h.toString());
+  const flowerMessage=msg.qipai||msg.zimo||msg.gangzimo;
+  if(flowerMessage?.flowers&&this._rule.customFour?.flowerCopies){const effects=this._rule.customFour.flowerRules;for(const [seat,after]of flowerMessage.flowers.entries()){const delta=Flowers.springDelta(this._flowerPaid[seat]||[],after,effects);if(delta)transfer(this.chips,this.model.player_id[seat],null,delta);this._flowerPaid[seat]=after.slice();}flowerMessage.chipBalances=this.chips.slice();}
   if(msg.qipai){msg.qipai.chipBalances=this.chips.slice();if(this._rule.customFour?.homeRun)msg.qipai.homeRun=this.homeRun.slice();}
   if(msg.hule){
    const before=this.chips.slice();
@@ -139,7 +142,7 @@ if(!['hule','jieju'].includes(type)&&this._openRiichi?.some(Boolean)){const expo
    h.unlockedYaku=this._rule.unlockedYaku;
    h.unlockedChips=(h.hupai||[]).some(y=>y.name===h.unlockedYaku)?5:0;
    h.chipBreakdown=J.bonusBreakdown(h,this.model.defen[winner],this._rule.unlockedYaku,this._rule);
-   if(h.flowerCount){h.chipBreakdown.lines.push({label:'花牌',amount:h.flowerCount});h.chipBreakdown.perPayer+=h.flowerCount*(h.chipBreakdown.multiplier||1);}
+   if(h.flowerCount){const hand=M.Shoupai.fromString(h.shoupai),f=Flowers.chipLines({tiles:h.flowers,rules:this._rule.customFour.flowerRules,raw:J.rawTiles(h.shoupai),normal:t=>M.Shoupai.normal_pai(t).slice(0,2),wall:this.model.shan._pai.slice(this.model.shan._reserve).reverse(),riichi:!!this._lizhi[h.l],open:!hand.menqian,ippatsu:!!this._yifa[h.l],pocchi:!!h.pocchiAs});h.flowerEffects=f.details;h.chipBreakdown.lines.push(...f.lines);h.chipBreakdown.subtotal+=f.lines.reduce((a,l)=>a+l.amount,0);h.chipBreakdown.perPayer=h.chipBreakdown.subtotal*(h.chipBreakdown.multiplier||1);}
    const n=h.chipBreakdown.perPayer,home=this._rule.customFour?.homeRun,prior=this._homeRunStart||this.homeRun,willBust=ids.filter((id,seat)=>id!==winner&&this.model.defen[id]>=0&&this.model.defen[id]+h.fenpei[seat]<0&&!this.busted.has(id));
    let total=0;const chipTransfers=[];for(const payer of ids.filter(id=>id!==winner&&(loser===null||id===loser))){const factor=home&&n>0?Special.homeRunFactor(prior,winner,payer,willBust):1,amount=n*factor;transfer(this.chips,winner,payer,amount);total+=amount;chipTransfers.push({from:payer,to:winner,amount,multiplier:factor});}if(home){h.homeRunBefore=prior.slice();this.homeRun=Special.homeRunNext(this.homeRun,[winner],ids.filter((id,seat)=>h.fenpei[seat]<0));h.homeRun=this.homeRun.slice();h.homeRunTransfers=chipTransfers;}
    const victims=[];
@@ -171,6 +174,22 @@ module.exports.Replay=require("offline/replay.js")(module.exports);
 module.exports.Sanma=require("offline/sanma/index.js")(module.exports);
 module.exports.RuleExchange=require("offline/rule-exchange.js")(module.exports);
 
+
+},
+"offline/four-flowers.js":function(module,exports,require){
+'use strict';
+// Four-player adaptation of the seasonal sanma effects. Old profiles retain one han/one chip per flower.
+const CHOICES={spring:['legacy','tulip','linked','fixed','off'],summer:['legacy','rank','han','off'],autumn:['legacy','double','dora','chips','off'],winter:['legacy','dice','alice','tulip','chips','off']};
+const SEASONS=Object.keys(CHOICES);
+function validate(value){if(value!==undefined&&(!value||typeof value!=='object'||Array.isArray(value)))throw Error('花牌の効果が不正です');return Object.fromEntries(SEASONS.map(k=>{const v=value?.[k]??'legacy';if(!CHOICES[k].includes(v))throw Error('花牌の効果が不正です');return [k,v];}));}
+function counts(tiles=[]){return SEASONS.map((_,i)=>tiles.filter(t=>t==='f'+(i+1)).length);}
+function legacy(tiles,rules){return counts(tiles).reduce((v,n,i)=>v+(rules[SEASONS[i]]==='legacy'?n:0),0);}
+function springDelta(before,after,rules){if(rules.spring==='fixed')return after.length-before.length;if(rules.spring==='linked')return counts(after)[0]*after.length-counts(before)[0]*before.length;return 0;}
+function hanLines(tiles,rules,raw,normal,dora){const n=counts(tiles),lines=[],fives=raw.map(normal).filter(t=>/^[mps]5$/.test(t)),add=(name,fanshu)=>{if(fanshu)lines.push({name,fanshu});};add('花牌',legacy(tiles,rules));if(rules.summer==='han')add('夏の加翻',n[1]);if(n[2]&&rules.autumn==='dora')add('秋ドラ',n[2]*fives.length);if(n[2]&&rules.autumn==='double')add('秋・五のドラ倍増',fives.length+fives.reduce((a,t)=>a+dora.filter(x=>x===t).length,0));return lines;}
+function upgradedBase(base,fu,han,summer){for(let i=0;i<summer;i++){if(base<2000){han++;base=Math.min(2000,fu*2**(2+han));}else if(base<3000)base=3000;else if(base<4000)base=4000;else if(base<6000)base=6000;else if(base<8000)base=8000;}return base;}
+function reveal({raw,wall,normal,tulip=false,width=1,open=false,guarantee=0}){const tiles=raw.map(normal),reveals=[];let chips=0,safety=guarantee;for(let i=0;i+width<=wall.length;i+=width){const group=wall.slice(i,i+width);let hits=0;for(const p of group){if(p[0]==='f')continue;const t=normal(p),s=t[0],n=Number(t[1]),lo=s==='z'&&n>=5?5:1,hi=s==='z'?(n>=5?7:4):9,choices=tulip?[t,s+(n===lo?hi:n-1),s+(n===hi?lo:n+1)]:[t];hits+=tiles.filter(x=>choices.includes(x)).length;}reveals.push({tiles:group,hits});chips+=hits*(tulip||open?1:2);if(!hits){if(safety)safety--;else break;}}return {chips,reveals};}
+function chipLines({tiles,rules,raw,normal,wall,riichi,open,ippatsu,pocchi,rng=Math.random}){const n=counts(tiles),lines=[],details=[],add=(label,amount)=>{if(amount)lines.push({label,amount});};add('花牌',legacy(tiles,rules));if(rules.autumn==='chips')add('秋の祝儀',n[2]);if(rules.winter==='chips')add('冬の祝儀',2*n[3]);if(n[0]&&rules.spring==='tulip'&&riichi){const r=reveal({raw,wall,normal,tulip:true});add('春・チューリップ',r.chips);details.push({season:'spring',...r});}if(n[3]&&['alice','tulip'].includes(rules.winter)){const tulip=rules.winter==='tulip'||n[3]>=2,r=reveal({raw,wall,normal,tulip,width:rules.winter==='tulip'&&n[3]>=2?2:1,open,guarantee:Number(!!ippatsu)+Number(!!pocchi)});add('冬・'+(tulip?'チューリップ':'アリス'),r.chips);details.push({season:'winter',...r});}if(n[3]&&rules.winter==='dice'){const rolls=Array.from({length:n[3]},()=>1+Math.floor(rng()*6));add('冬・サイコロ',rolls.reduce((a,b)=>a+b,0));details.push({season:'winter',rolls});}return {lines,details};}
+module.exports={CHOICES,validate,counts,springDelta,hanLines,upgradedBase,chipLines};
 
 },
 "offline/cpu-profiles.js":function(module,exports,require){
@@ -2046,6 +2065,7 @@ module.exports = class Game {
             rule:           this._rule,
             jewelChoice:    this._reply[model.player_id[menfeng]]?.jewelChoice,
             flowerCount: this._rule.customFour?.flowerCopies?model.shan.flowers?.[menfeng]?.length||0:0,
+            flowerTiles: this._rule.customFour?.flowerCopies?model.shan.flowers?.[menfeng]?.slice()||[]:[],
             openRon:        !!rongpai && !!this._openRiichi[menfeng] && (!model.shoupai[model.lunban].lizhi || !this._hule_option && this._dapai.endsWith('*')),
             zhuangfeng:     model.zhuangfeng,
             menfeng:        menfeng,
@@ -2800,6 +2820,7 @@ function bonusBreakdown(h,points,unlockedYaku,rule){
   else if(g.effect==='gane'){amount=Math.max(garnetValue,crystalValue);reason='ガーネット'+garnetValue+'／クリスタル'+crystalValue+'の大きい方';}
   else if(g.effect==='black'){amount=h.blackChips||0;reason='么九牌・暗刻・暗槓／タンヤオの効果';}
   else if(g.effect==='carnelian'){amount=h.carnelianChoice==='han'?-1:5;reason=h.carnelianChoice==='han'?'翻数優先':'祝儀優先';}
+  if(rule.customFour?.flowerRules?.autumn==='double'&&h.flowers?.includes('f3')&&/^[mps]5$/.test(g.base))amount*=2;
   add(g.name,amount,reason);
  }
  if(items.some(g=>g.id==='gold')&&items.some(g=>g.id==='gold-pocchi')&&(!h.pocchiAs||h.pocchiAs==='z6'))add('ゴールド＋ゴールド發ポッチ',10);
@@ -3061,6 +3082,7 @@ module.exports = {
 "use strict";
 
 const Jewel = require("offline/jewels.js");
+const Flowers = require("offline/four-flowers.js");
 const Majiang = {
     Shoupai: require("vendor/majiang-core/lib/shoupai.js"),
     Shan: require("vendor/majiang-core/lib/shan.js"),
@@ -3695,6 +3717,8 @@ function get_defen(fu, hupai, rongpai, param) {
                     : Math.min(fu << (2 + fanshu), 2000);
     }
 
+    if(!damanguan && param.rule.customFour?.flowerRules?.summer==='rank'){const summer=Flowers.counts(param.flowerTiles||[])[1];if(summer){const before=base;base=Flowers.upgradedBase(base,fu,fanshu,summer);if(base!==before)param={...param,_summerUpgrade:summer};}}
+
     let fenpei  = [ 0, 0, 0, 0 ];
     let chang = param.jicun.changbang;
     const honba = param.rule['本場点'] ?? 300;
@@ -3798,7 +3822,8 @@ function hule(shoupai, rongpai, param) {
     if(param.rule.gemTiles)post_hupai=post_hupai.filter(y=>y.name!=='赤ドラ');
     const gemHan=items.reduce((n,g)=>n+g.han,0);
     if(gemHan)post_hupai.push({name:'宝石牌',fanshu:gemHan});
-    if(param.flowerCount)post_hupai.push({name:'花牌',fanshu:param.flowerCount});
+    if(param.flowerTiles?.length && param.rule.customFour){const normal=t=>Majiang.Shoupai.normal_pai(t).slice(0,2),dora=[...(param.baopai||[]),...(param.fubaopai||[])].filter(t=>t&&t[0]!=='f').map(t=>Majiang.Shan.zhenbaopai(normal(t)));post_hupai.push(...Flowers.hanLines(param.flowerTiles,param.rule.customFour.flowerRules,Jewel.rawTiles(physical.toString()),normal,dora));}
+    else if(param.flowerCount)post_hupai.push({name:'花牌',fanshu:param.flowerCount});
     const eventItems=param.rule.jewelSelectedOnly?items.filter(g=>param.rule.gemSelection?.includes(g.id)):items;
     if((param.rule.nekkyou?new Set(eventItems.map(g=>g.id)).size:eventItems.length)>=3&&param.rule.jewelBonus)pre_hupai.push({name:'Jewel',fanshu:1});
     if(param.rule.fullJewel&&Jewel.full(param.rule.jewelSelectedOnly?{...param.rule,gemTiles:Object.fromEntries(Object.entries(param.rule.gemTiles).filter(([t,g])=>param.rule.gemSelection?.includes(g.id)))}:param.rule,eventItems))pre_hupai=[{name:'フルジュエル',fanshu:'*'},...pre_hupai.filter(y=>typeof y.fanshu==='string')];
@@ -4061,11 +4086,11 @@ module.exports = class Player {
 },
 "offline/custom-four.js":function(module,exports,require){
 'use strict';
-const TileChips=require("offline/tile-chips.js"),Special=require("offline/special-rules.js"),J=require("offline/jewels.js");
+const TileChips=require("offline/tile-chips.js"),Special=require("offline/special-rules.js"),Flowers=require("offline/four-flowers.js"),J=require("offline/jewels.js");
 const BASES=['m5','p5','s5','z5'],MARKERS=['0','A','B','C'];
 function integer(v,min,max,label){if(!Number.isSafeInteger(v)||v<min||v>max)throw Error(label+'は'+min+'〜'+max+'の整数です');return v;}
 function text(v,label){if(typeof v!=='string')throw Error(label+'が不正です');v=v.trim().replace(/\s+/g,' ');if(!v||[...v].length>40||/[\u0000-\u001f\u007f]/.test(v))throw Error(label+'は1〜40文字です');return v;}
-function validate(value){if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1)throw Error('カスタムルールの形式が不正です');const name=text(require("offline/result-rules.js").ruleName(value.name),'ルール名'),tiles=[],seen=new Set();if(!Array.isArray(value.tiles)||value.tiles.length>16)throw Error('牌の設定が不正です');for(const t of value.tiles){if(!t||!BASES.includes(t.base))throw Error('設定できる牌は五萬・五筒・五索・白ポッチです');const slot=integer(t.slot,0,3,'牌の位置'),key=t.base+':'+slot;if(seen.has(key))throw Error('同じ牌位置が重複しています');seen.add(key);tiles.push({base:t.base,slot,name:text(t.name,'牌の名前'),chips:integer(t.chips,0,1000,'祝儀枚数'),...(t.color===undefined?{}:{color:TileChips.color(t.color)})});}tiles.sort((a,b)=>BASES.indexOf(a.base)-BASES.indexOf(b.base)||a.slot-b.slot);const rankChips=value.rankChips??[50,25,-25,-50];if(!Array.isArray(rankChips)||rankChips.length!==4||rankChips.some(n=>!Number.isSafeInteger(n)||Math.abs(n)>10000)||rankChips.reduce((a,b)=>a+b)!==0)throw Error('順位祝儀は4人分・合計0の整数にしてください');const gemSelection=value.gemSelection??[];J.configure(gemSelection);const gemMode=value.gemMode??'normal';if(!['normal','hard'].includes(gemMode))throw Error('宝石モードが不正です');return {version:1,name,tiles,gemSelection:gemSelection.slice(),gemMode,flowerCopies:Special.flowers(value.flowerCopies),noDeadWall:Special.flag(value,'noDeadWall'),homeRun:Special.flag(value,'homeRun'),tileChips:TileChips.validate(value.tileChips),ippatsuChips:integer(value.ippatsuChips??1,0,1000,'一発祝儀'),uraChips:integer(value.uraChips??1,0,1000,'裏ドラ祝儀'),coldChips:integer(value.coldChips??0,0,1000,'コールド祝儀'),tobiChips:integer(value.tobiChips??10,0,1000,'トビ賞'),rankChips:rankChips.slice()};}
+function validate(value){if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1)throw Error('カスタムルールの形式が不正です');const name=text(require("offline/result-rules.js").ruleName(value.name),'ルール名'),tiles=[],seen=new Set();if(!Array.isArray(value.tiles)||value.tiles.length>16)throw Error('牌の設定が不正です');for(const t of value.tiles){if(!t||!BASES.includes(t.base))throw Error('設定できる牌は五萬・五筒・五索・白ポッチです');const slot=integer(t.slot,0,3,'牌の位置'),key=t.base+':'+slot;if(seen.has(key))throw Error('同じ牌位置が重複しています');seen.add(key);tiles.push({base:t.base,slot,name:text(t.name,'牌の名前'),chips:integer(t.chips,0,1000,'祝儀枚数'),...(t.color===undefined?{}:{color:TileChips.color(t.color)})});}tiles.sort((a,b)=>BASES.indexOf(a.base)-BASES.indexOf(b.base)||a.slot-b.slot);const rankChips=value.rankChips??[50,25,-25,-50];if(!Array.isArray(rankChips)||rankChips.length!==4||rankChips.some(n=>!Number.isSafeInteger(n)||Math.abs(n)>10000)||rankChips.reduce((a,b)=>a+b)!==0)throw Error('順位祝儀は4人分・合計0の整数にしてください');const gemSelection=value.gemSelection??[];J.configure(gemSelection);const gemMode=value.gemMode??'normal';if(!['normal','hard'].includes(gemMode))throw Error('宝石モードが不正です');return {version:1,name,tiles,gemSelection:gemSelection.slice(),gemMode,flowerCopies:Special.flowers(value.flowerCopies),flowerRules:Flowers.validate(value.flowerRules),noDeadWall:Special.flag(value,'noDeadWall'),homeRun:Special.flag(value,'homeRun'),tileChips:TileChips.validate(value.tileChips),ippatsuChips:integer(value.ippatsuChips??1,0,1000,'一発祝儀'),uraChips:integer(value.uraChips??1,0,1000,'裏ドラ祝儀'),coldChips:integer(value.coldChips??0,0,1000,'コールド祝儀'),tobiChips:integer(value.tobiChips??10,0,1000,'トビ賞'),rankChips:rankChips.slice()};}
 function gems(value){const c=validate(value),out={};for(const t of c.tiles){const token=t.base[0]+MARKERS[t.slot];out[token]={id:'custom-'+t.base+'-'+t.slot,name:t.name,base:t.base,han:t.base==='z5'?0:1,effect:'fixed',chips:t.chips,pocchi:t.base==='z5',custom:true,...(t.color?{color:t.color}:{})};}const chosen=J.configure(c.gemSelection);for(const g of Object.values(chosen))for(const [t,x]of Object.entries(out))if(x.base===g.base)delete out[t];return {...out,...chosen};}
 function example(){return validate({version:1,name:'オススメ黒船風ルール',tiles:['m5','p5','s5'].flatMap(base=>['金','プラチナ','マリン'].map((name,slot)=>({base,slot,name,chips:[2,4,6][slot]}))),ippatsuChips:2,uraChips:2,coldChips:4,tobiChips:10,rankChips:[20,5,-5,-20]});}
 module.exports={validate,gems,example,BASES,MARKERS};
